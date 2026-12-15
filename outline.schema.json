@@ -1,0 +1,82 @@
+{
+  "type": "object",
+  "properties": {
+    "topics": {
+      "minItems": 1,
+      "maxItems": 60,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "topic_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "importance": {
+            "type": "string",
+            "enum": [
+              "高频核心",
+              "重点掌握",
+              "了解即可",
+              "未标注"
+            ]
+          },
+          "book_page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "pdf_page": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 10000
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "core_summary": {
+            "type": "string",
+            "minLength": 1
+          },
+          "external_tips": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "topic_name",
+          "importance",
+          "book_page",
+          "pdf_page",
+          "core_summary",
+          "external_tips"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "demo": {
+      "type": "boolean"
+    },
+    "batches": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    }
+  },
+  "required": [
+    "topics",
+    "demo",
+    "batches"
+  ],
+  "additionalProperties": false
+}

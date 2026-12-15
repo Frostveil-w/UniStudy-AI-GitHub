@@ -1,0 +1,85 @@
+import { pdfPages } from "./limits";
+import type { CatalogEntry, PortalLink } from "./catalog";
+import { z } from "zod";
+import { schemaFor } from "./schema";
+// 外部路由与模型共同使用这些契约。两种页码都从 1 开始。
+export const Textbook = z.strictObject({
+  title: z.string().min(1),
+  author: z.string(),
+  publisher: z.string(),
+  edition: z.string(),
+  isbn: z.string(),
+  reason: z.string(),
+});
+export const PageNumber = z.int().min(1).max(10000);
+export const Offset = z
+  .int()
+  .min(-7999)
+  .max(pdfPages - 1);
+export const Homework = z.strictObject({
+  matched_sections: z
+    .array(
+      z.strictObject({
+        chapter_title: z.string().min(1),
+        book_page: PageNumber,
+        pdf_page: PageNumber,
+        quote_summary: z.string().min(1),
+      }),
+    )
+    .max(5),
+  missing_knowledge: z
+    .array(
+      z.strictObject({
+        concept_name: z.string().min(1),
+        formula_latex: z.string(),
+        explanation: z.string().min(1),
+      }),
+    )
+    .max(6),
+  solution_content: z.string().min(1),
+});
+export const HomeworkResult = Homework.extend({
+  // 识图结果随解析一同复用，收藏题图时无需保存原图或再次识别。
+  recognized_question: z.string().optional(),
+  sources: z.array(z.strictObject({ url: z.string(), title: z.string() })),
+  demo: z.boolean(),
+});
+export type HomeworkResult = z.infer<typeof HomeworkResult>;
+export const homeworkSchema = schemaFor(HomeworkResult);
+export const Importance = z.enum([
+  "高频核心",
+  "重点掌握",
+  "了解即可",
+  "未标注",
+]);
+export const ReviewPoint = z.strictObject({
+  topic_name: z.string().min(1),
+  importance: Importance,
+  book_page: PageNumber.nullable(),
+  pdf_page: PageNumber.nullable(),
+  core_summary: z.string().min(1),
+  external_tips: z.string(),
+});
+export const ReviewMap = z.strictObject({
+  topics: z.array(ReviewPoint).min(1).max(60),
+  demo: z.boolean(),
+  batches: z.int().nonnegative(),
+});
+export type ReviewMap = z.infer<typeof ReviewMap>;
+export type Candidate = {
+  id: string;
+  title: string;
+  domain: string;
+  url: string;
+  source: string;
+};
+export type Discovery = {
+  candidates: Candidate[];
+  records: CatalogEntry[];
+  portals: PortalLink[];
+  warnings: string[];
+};
+// 已有引用随校准即时更新。前言没有正数印刷页码时显示物理页。
+export function pageLabel(pdf: number, offset: number) {
+  return pdf > offset ? "P." + (pdf - offset) : "PDF " + pdf;
+}

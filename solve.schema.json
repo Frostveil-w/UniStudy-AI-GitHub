@@ -1,0 +1,102 @@
+{
+  "type": "object",
+  "properties": {
+    "matched_sections": {
+      "maxItems": 5,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "chapter_title": {
+            "type": "string",
+            "minLength": 1
+          },
+          "book_page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "pdf_page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
+          },
+          "quote_summary": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "chapter_title",
+          "book_page",
+          "pdf_page",
+          "quote_summary"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "missing_knowledge": {
+      "maxItems": 6,
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "concept_name": {
+            "type": "string",
+            "minLength": 1
+          },
+          "formula_latex": {
+            "type": "string"
+          },
+          "explanation": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "concept_name",
+          "formula_latex",
+          "explanation"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "solution_content": {
+      "type": "string",
+      "minLength": 1
+    },
+    "recognized_question": {
+      "type": "string"
+    },
+    "sources": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url",
+          "title"
+        ],
+        "additionalProperties": false
+      }
+    },
+    "demo": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "matched_sections",
+    "missing_knowledge",
+    "solution_content",
+    "sources",
+    "demo"
+  ],
+  "additionalProperties": false
+}
