@@ -64,6 +64,8 @@ export const ReviewMap = z.strictObject({
   topics: z.array(ReviewPoint).min(1).max(60),
   demo: z.boolean(),
   batches: z.int().nonnegative(),
+  // 只传递处理状态，不传模型原文或错误载荷。
+  notice: z.string().max(500).optional(),
 });
 export type ReviewMap = z.infer<typeof ReviewMap>;
 export type Candidate = {

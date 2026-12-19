@@ -197,7 +197,7 @@ async function recognize(
 export async function prepareScan(
   doc: PDFDocumentProxy,
   index: Index,
-  key: Buffer,
+  key: Buffer | undefined,
   add: (n: number, text: string) => void,
   forceOCR = false,
 ) {
@@ -215,7 +215,8 @@ export async function prepareScan(
   };
   index.scan = status;
   // 只有显式重新识别才绕过已完成的磁盘缓存，成功后原子替换缓存。
-  const cached = forceOCR ? undefined : await readCache(key);
+  // 临时整理的资料不读取或写入教材 OCR 缓存。
+  const cached = forceOCR || !key ? undefined : await readCache(key);
   if (cached?.length === numbers.length) {
     for (const p of cached) add(p.n, p.text);
     status.suggested = inferOffset(cached);
@@ -241,7 +242,7 @@ export async function prepareScan(
         status,
       );
       status.suggested = inferOffset(pages);
-      if (!status.failed && pages.some((p) => p.text))
+      if (key && !status.failed && pages.some((p) => p.text))
         await saveCache(key, pages);
       status.phase = status.failed === numbers.length ? "failed" : "done";
     } catch {

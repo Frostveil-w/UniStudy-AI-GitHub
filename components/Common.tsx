@@ -46,9 +46,11 @@ export async function request<T>(
   body: BodyInit,
   revision?: string,
   extra?: Record<string, string>,
+  signal?: AbortSignal,
 ) {
   const r = await fetch("/api/" + url, {
     method: "POST",
+    signal,
     body,
     headers: revision
       ? {
@@ -83,7 +85,10 @@ export function Modal({
     <dialog
       className={className}
       ref={ref}
-      onCancel={close}
+      onCancel={(event) => {
+        event.preventDefault();
+        close();
+      }}
       aria-label={title}
       onClick={(e) => {
         if (e.target === ref.current) close();

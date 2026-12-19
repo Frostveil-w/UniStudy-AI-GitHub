@@ -204,6 +204,8 @@ test("局域网 HTTPS 入口验证证书和登录，限制访问设置，退出�
     assert.equal((await phone("/phone-login", "password=wrong")).status, 401);
     assert.equal((await phone("/api/mistakes?bookId=sample")).status, 401);
     assert.equal((await phone("/api/cheat-sheet", "{}")).status, 401);
+    assert.equal((await phone("/api/explain-selection", "{}")).status, 401);
+    assert.equal((await phone("/api/materials", "{}")).status, 401);
     const login = await phone("/phone-login", "password=" + password);
     assert.equal(login.status, 303);
     assert.match(login.cookie!, /Secure; HttpOnly/);
@@ -216,6 +218,9 @@ test("局域网 HTTPS 入口验证证书和登录，限制访问设置，退出�
     );
     assert.equal((await phone(preview)).status, 200);
     assert.equal((await phone("/api/cheat-sheet", "{}")).status, 200);
+    assert.equal((await phone("/api/explain-selection", "{}")).status, 200);
+    assert.equal((await phone("/api/materials", "{}")).status, 200);
+    assert.equal((await phone("/api/materials/extract", "{}")).status, 200);
     assert.equal(
       (await phone("/api/cheat-sheet", "{}", "https://example.org")).status,
       403,

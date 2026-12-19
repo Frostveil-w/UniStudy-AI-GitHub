@@ -60,7 +60,7 @@ export async function POST(req: Request) {
       if (engine.engine !== "off") result = await evidence(query, engine);
       else if (
         !textOnly(conn.service, conn.model) &&
-        !["compatible", "glm"].includes(conn.service)
+        !["compatible", "glm", "ollama"].includes(conn.service)
       )
         result = await research(query, conn);
     } catch {

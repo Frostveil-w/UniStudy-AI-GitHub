@@ -1,4 +1,5 @@
 import type { Index } from "./retrieval";
+import { pageRoles } from "./page-role";
 import { physicsCards } from "./physics";
 
 // 去除中文拆字空格、排版符号和冗余的“的”。不抹掉等号、正负号或公式上下标。
@@ -28,6 +29,7 @@ const synonyms: string[][] = [
 ];
 const variants = (s: string) => synonyms.find((a) => a.includes(s)) ?? [s];
 const aliases: Record<string, string[][]> = {
+  匀加速直线运动: [["匀加速运动"], ["直线"]],
   三种统计速率: [
     ["最概然速率", "最可几速率"],
     ["平均速率"],
@@ -57,7 +59,7 @@ function cardFor(name: string) {
 }
 function heading(s: string) {
   return fold(s).replace(
-    /^(?:第[一二三四五六七八九十百零\d]+[章节]|§?\d+(?:\.\d+)*[、.:]?|应用举例)/,
+    /^(?:第[一二三四五六七八九十百零\d]+[章节]|§?\d+(?:[.,]\d+)*[、.:]?|应用举例)/,
     "",
   );
 }
@@ -88,41 +90,32 @@ function nearTitle(s: string, n: string) {
   return diff === 1;
 }
 // 每次生成复习地图只清洗一次整本书，命中页始终取自带校准页号的行。
-export function topicSearch(index: Index) {
-  const pages = index.rows
-    .filter(
-      (r) =>
-        r.page_number > 0 &&
-        r.text.trim() &&
-        !/^(目录|索引|部分习题答案|参考文献|contents|index)(?:$|\s)/i.test(
-          r.chapter.trim(),
-        ) &&
-        !/^(目录|索引|参考文献|contents|index)(?:\d|$)/i.test(
-          fold(r.text.split("\n")[0]),
-        ) &&
-        (r.text.match(/[.·…]{4,}/g)?.length ?? 0) < 4,
-    )
-    .map((row) => {
-      const lines = row.text
-        .split("\n")
-        .map((line) => line.trim())
-        .filter(Boolean);
-      const numbered = lines.filter((l) =>
-        /^\s*\d+\s*[.,·、:，．]/.test(l),
-      ).length;
-      const titles = lines.filter((l) => l.length <= 65).map(heading);
-      return {
+export function topicSearch(index: Index, roles = pageRoles(index)) {
+  const pages = index.rows.flatMap((row) => {
+    const role = roles.get(row.pageNumber);
+    if (role !== "正文" && role !== "提要" && role !== "拓展") return [];
+    const lines = row.text
+      .split("\n")
+      .map((line) => line.trim())
+      .filter(Boolean);
+    // 连续页的页眉可能只重复标题。另需正文段落出现同一概念，确认该页确有讲解。
+    const sections = lines
+      .filter((l) =>
+        /^(?:§?\d+[.,]\d+|第[一二三四五六七八九十百零\d]+节)/.test(fold(l)),
+      )
+      .map(heading);
+    const titles = lines.filter((l) => l.length <= 65).map(heading);
+    return [
+      {
         row,
         lines,
         titles,
+        sections,
         text: fold(row.text),
-        review:
-          (numbered >= 4 && !/\d\.\d/.test(fold(row.text.slice(0, 90)))) ||
-          /提要|本章小结|本章总结|要点归纳|内容小结/.test(
-            fold(row.text.slice(0, 130)),
-          ),
-      };
-    });
+        tier: role === "正文" ? 0 : role === "拓展" ? 1 : 2,
+      },
+    ];
+  });
   return (query: string) => {
     const name = cleaned(query) || fold(query);
     if (!name || name.length < 2) return;
@@ -135,7 +128,7 @@ export function topicSearch(index: Index) {
     let best = 0,
       hit;
     for (const page of pages) {
-      const { row, lines, titles, text, review } = page;
+      const { row, lines, titles, text, tier } = page;
       // 排除“角动量守恒”对“动量守恒”的子串误命中。
       const contains = (t: string) =>
         t.startsWith("动量")
@@ -171,28 +164,49 @@ export function topicSearch(index: Index) {
           (l) =>
             l === t ||
             (l.startsWith(t) &&
-              /^(?:[:(]|定律|力$|系数)/.test(l.slice(t.length))),
+              /^(?:[:(]|定律|力$|系数|描述$|定义$)/.test(l.slice(t.length))),
         ),
       ).length;
       const related =
         card?.related.filter((t) => text.includes(fold(t))).length ?? 0;
       const onlyHeader = anchors.length === 1 && text === anchors[0];
       // 编号标题、定义和相关概念同时出现，比习题中的偶然引用更有用。
+      const defines = anchors.some(
+        (t) =>
+          text.includes("称为" + t) ||
+          text.includes("叫做" + t) ||
+          text.includes(t + "定义为") ||
+          text.includes(t + "是指"),
+      );
+      const sectionStart =
+        tier === 0 &&
+        !!direct &&
+        page.sections.includes(direct) &&
+        lines.some((line) => {
+          const body = fold(line);
+          return (
+            body.includes(direct) &&
+            body.length >= direct.length + 6 &&
+            heading(line) !== direct
+          );
+        });
       const score =
+        (sectionStart ? 14 : 0) +
         (direct === name ? 10 : direct ? 9 : anchors.length > 1 ? 8 : 3) +
         (anchors.some((t) => row.chapter.includes(t)) ? 4 : 0) +
         (7 * headingCount) / anchors.length +
         related * 3.5 +
-        (review ? 5 : 0) +
+        (defines ? 7 : 0) +
         (text.includes("=") ? 1 : 0) +
         (direct && text.lastIndexOf(direct) !== pos[0] ? 2 : 0) -
-        (onlyHeader ? 8 : 0) -
-        (Math.max(...pos) - Math.min(...pos) > 400 ? 3 : 0) -
-        (/^(习题|思考题|复习题|练习题)/.test(text) ||
-        (text.match(/[?？]/g)?.length ?? 0) >= 3
-          ? 8
-          : 0);
-      if (score <= best || onlyHeader) continue;
+        (Math.max(...pos) - Math.min(...pos) > 400 ? 3 : 0);
+      // 分层选择：即使提要同时罗列更多关键词，也不能挤掉已核实的正文。
+      if (
+        onlyHeader ||
+        score <= 0 ||
+        (hit && (hit.tier === tier ? score <= best : tier > hit.tier))
+      )
+        continue;
       best = score;
       let at = 0,
         start = 0;
@@ -210,7 +224,42 @@ export function topicSearch(index: Index) {
         Math.min(...pos) - (at - fold(lines[start]).length) - 28,
       );
       const snippet = block.slice(offset, offset + 130);
-      hit = { row, snippet, card };
+      hit = { row, snippet, card, tier, sectionStart };
+    }
+    // 合并考点可能分属同章相邻小节。仅当同页正文不足且两项都有独立讲解证据时，定位到第一项。
+    if ((!hit || hit.tier > 0) && groups.length === 2) {
+      const candidates = groups.map((group) =>
+        pages.filter(
+          (p) =>
+            p.tier === 0 &&
+            group.some((term) => {
+              const body = term.startsWith("动量")
+                ? p.text.replaceAll("角动量", "")
+                : p.text;
+              return (
+                body.includes(term) &&
+                body !== term &&
+                (p.titles.includes(term) ||
+                  body.split(term).length >= 4 ||
+                  body.includes(term + "定义为"))
+              );
+            }),
+        ),
+      );
+      const first = candidates[0].find((a) =>
+        candidates[1].some(
+          (b) =>
+            a.row.chapter === b.row.chapter &&
+            Math.abs(a.row.pageNumber - b.row.pageNumber) <= 5,
+        ),
+      );
+      if (first) {
+        const at = Math.min(
+          ...groups[0].map((t) => first.text.indexOf(t)).filter((i) => i >= 0),
+        );
+        const snippet = first.text.slice(Math.max(0, at - 20), at + 110);
+        return { row: first.row, snippet, card, tier: 0, sectionStart: false };
+      }
     }
     return hit;
   };

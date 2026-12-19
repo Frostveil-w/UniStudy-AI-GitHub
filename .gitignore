@@ -39,3 +39,9 @@ out/
 output/
 backups/
 uploads/
+*.pptx
+*.ppt
+*.doc
+*.epub
+*.mobi
+.tmp-tests/

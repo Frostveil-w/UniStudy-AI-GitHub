@@ -22,13 +22,27 @@ import {
   type Settings,
 } from "./providers";
 // 用户可选择将整个浏览器配置加密保存。请求始终选用本次会话的快照，不改写全局环境变量。
-export type Connection = { service: Service; model: string; key: string };
+import { ollamaBase } from "./ollama";
+import { choices } from "./ollama-models";
+export type Connection = {
+  service: Service;
+  model: string;
+  key: string;
+  baseUrl?: string;
+};
 export function defaultConnection(): Connection {
   const name = process.env.AI_PROVIDER || "demo";
   if (name === "demo") return { service: "demo", model: "", key: "" };
   if (!Object.hasOwn(providers, name))
     throw new Failure("AI_PROVIDER 配置无效", 500);
   const service = name as Vendor;
+  if (service === "ollama")
+    return {
+      service,
+      model: process.env.OLLAMA_MODEL || providers.ollama.model,
+      key: providers.ollama.apiKey,
+      baseUrl: ollamaBase(),
+    };
   return {
     service,
     key:
@@ -90,7 +104,7 @@ export function sourcePlan(req: Request) {
   connectionFor(req);
   return plan(find(sessionId(req)));
 }
-const credentials = z.strictObject({
+const cloudCredentials = z.strictObject({
   persist: z.boolean().optional(),
   action: z.enum(["save", "test"]),
   service: vendor,
@@ -104,6 +118,21 @@ const credentials = z.strictObject({
     .max(1024)
     .regex(/^[!-~]*$/),
 });
+// 本地模型标签包含冒号，与云端的模型名、密钥校验分开。
+const credentials = z.union([
+  cloudCredentials,
+  z.strictObject({
+    persist: z.boolean().optional(),
+    action: z.enum(["save", "test"]),
+    service: z.literal("ollama"),
+    model: z
+      .string()
+      .trim()
+      .refine((tag) => choices.some((c) => c.modelTag === tag)),
+    baseUrl: z.string().trim().max(512).optional(),
+    key: z.string().optional(),
+  }),
+]);
 export const Command = z.union([
   credentials,
   z.strictObject({
@@ -130,7 +159,10 @@ export const Command = z.union([
       .regex(/^[!-~]+$/),
   }),
   z.strictObject({ action: z.literal("reset-search") }),
-  z.strictObject({ action: z.literal("remove"), service: vendor }),
+  z.strictObject({
+    action: z.literal("remove"),
+    service: z.union([vendor, z.literal("ollama")]),
+  }),
   z.strictObject({ action: z.enum(["demo", "default"]) }),
 ]);
 type State = {
@@ -189,6 +221,7 @@ export function publicSettings(id?: string): Settings {
     persistent: s?.persistent ?? false,
     customSearch: !!s?.search,
     compatibleBase: compatibleBase(),
+    ollamaBase: s?.entries.ollama?.baseUrl || providers.ollama.baseUrl,
     archive: prefs.enabled.includes("archive"),
     savedSearch: Object.keys(s?.keys ?? {}) as Engine[],
     sourceState: {
@@ -227,6 +260,13 @@ export function candidate(
   input: z.infer<typeof credentials>,
 ): Connection {
   const { service, model } = input;
+  if (input.service === "ollama")
+    return {
+      service,
+      model,
+      key: providers.ollama.apiKey,
+      baseUrl: ollamaBase(input.baseUrl),
+    };
   if (
     service === "deepseek" &&
     !["deepseek-flash", "deepseek-v4-pro"].includes(model)

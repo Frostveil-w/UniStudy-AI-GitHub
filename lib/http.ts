@@ -17,10 +17,16 @@ export async function api(
     const origin = req.headers.get("origin");
     if (origin && new URL(origin).host !== req.headers.get("host"))
       throw new Failure("仅允许本站请求", 403);
-    const length = Number(req.headers.get("content-length") ?? -1);
+    const length =
+      req.method === "GET"
+        ? 0
+        : Number(req.headers.get("content-length") ?? -1);
     if (length < 0 || length > limit)
       throw new Failure("请检查文件大小或请求长度", 413);
-    return Response.json(await run(), {
+    // 透传流式响应，下载进度无需等待整个模型拉取结束。
+    const result = await run();
+    if (result instanceof Response) return result;
+    return Response.json(result, {
       headers: { "Cache-Control": "no-store" },
     });
   } catch (err) {

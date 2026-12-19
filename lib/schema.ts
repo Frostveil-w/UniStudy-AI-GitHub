@@ -96,3 +96,20 @@ export function schemaFor(model: z.ZodType) {
   return schema;
 }
 export const answerSchema = schemaFor(Result);
+
+// 公式助手的返回契约。没有独立符号的段落允许空表，禁止缺字段或空解释。
+const explanationText = z.string().trim().min(1);
+export const Explanation = z.strictObject({
+  plain_translation: explanationText.max(3000),
+  symbol_breakdown: z
+    .array(
+      z.strictObject({
+        symbol: explanationText.max(240),
+        meaning: explanationText.max(800),
+        unit_or_domain: explanationText.max(240),
+      }),
+    )
+    .max(48),
+  intuition_tip: explanationText.max(600),
+});
+export type Explanation = z.infer<typeof Explanation>;

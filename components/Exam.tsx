@@ -3,7 +3,6 @@ import {
   ArrowUpRight,
   Check,
   ClipboardList,
-  FileUp,
   FileText,
   LoaderCircle,
   MapPin,
@@ -18,6 +17,7 @@ import { MathText, request } from "./Common";
 import type { CheatSheet } from "@/lib/outline";
 import { physicsCards } from "@/lib/physics";
 import { mechanicsAndHeat, bookTopics } from "@/lib/review-plan";
+import { FilePicker, MaterialsPanel, useMaterials } from "./Materials";
 import SheetPreview from "./SheetPreview";
 // 始终挂载此面板，切回问答时保留提纲、结果和勾选进度。
 export default function Exam({
@@ -30,15 +30,15 @@ export default function Exam({
   locate: (p: number) => void;
 }) {
   const [text, type] = useState(""),
-    [file, choose] = useState<File>(),
+    [files, choose] = useState<File[]>([]),
     [result, show] = useState<ReviewMap>();
   const [checked, check] = useState<number[]>([]),
     [editing, edit] = useState(true);
   const [busy, wait] = useState(false),
     [error, warn] = useState(""),
     [active, setActive] = useState(-1);
-  const input = useRef<HTMLInputElement>(null),
-    view = useRef<HTMLDivElement>(null);
+  const { independent, switchMode } = useMaterials();
+  const view = useRef<HTMLDivElement>(null);
   const demo = settings.service === "demo";
   // 预览与删减仅针对速查表，关闭后保留本次调整，不改变原始地图和已复习状态。
   const [sheet, saveSheet] = useState<CheatSheet>();
@@ -51,7 +51,7 @@ export default function Exam({
   const suggested = physics
     ? physicsCards.map((c) => c.title)
     : bookTopics(book.sections);
-  const provided = !!(text.trim() || file);
+  const provided = !!(text.trim() || files.length);
   const [localPlan, setLocalPlan] = useState(false);
   async function makeSheet(refresh = false, map = result, local = localPlan) {
     if (!map || generating) return;
@@ -78,29 +78,20 @@ export default function Exam({
       setGenerating(false);
     }
   }
-  function pick(f?: File) {
-    if (!f) return;
-    if (!/\.(txt|md|pdf|docx)$/i.test(f.name) || f.size > 10 * 1024 ** 2) {
-      warn("请选择 10 MB 以内的 TXT、MD、PDF 或 DOCX 文件");
-      return;
-    }
-    choose(f);
-    warn("");
-  }
-  async function generate(direct = false) {
+  async function generate(direct = false, localOnly = false) {
     if (busy || generating) return;
     wait(true);
     warn("");
     try {
       const data = new FormData();
       // 未指定考纲时用本地建议提纲，不调用外部模型。
-      const local = direct && !provided;
-      const outline = local ? suggested.join("\n") : text;
+      const local = localOnly || (direct && !provided);
+      const outline = local && !provided ? suggested.join("\n") : text;
       data.set("text", outline);
       if (local) data.set("local", "true");
       data.set("book", book.id);
       data.set("offset", String(book.offset));
-      if (file) data.set("file", file);
+      for (const f of files) data.append("file", f);
       const map = await request<ReviewMap>(
         "map-outline",
         data,
@@ -125,7 +116,17 @@ export default function Exam({
   }
   return (
     <div className="exam" ref={view}>
-      {editing ? (
+      <div className="exam-switch" role="group" aria-label="复习方式">
+        <button aria-pressed={!independent} onClick={() => switchMode(false)}>
+          教材映射
+        </button>
+        <button aria-pressed={independent} onClick={() => switchMode(true)}>
+          资料整理
+        </button>
+      </div>
+      {independent ? (
+        <MaterialsPanel />
+      ) : editing ? (
         <>
           <div className="exam-title">
             <span>
@@ -146,7 +147,7 @@ export default function Exam({
                   type(
                     "【高频核心】拉格朗日中值定理\n【重点掌握】罗尔定理\n对数不等式\n【了解即可】傅里叶变换",
                   );
-                  choose(undefined);
+                  choose([]);
                   warn("");
                 }}
               >
@@ -162,44 +163,18 @@ export default function Exam({
             maxLength={16000}
             onChange={(e) => type(e.target.value)}
           />
-          <input
-            hidden
-            ref={input}
-            type="file"
-            accept=".txt,.md,.docx,.pdf"
-            onChange={(e) => {
-              pick(e.target.files?.[0]);
-              e.target.value = "";
-            }}
+          <FilePicker
+            outline
+            files={files}
+            change={choose}
+            busy={busy}
+            warn={warn}
           />
-          {file ? (
-            <div className="outline-file">
-              <FileUp />
-              {file.name}
-              <button aria-label="移除提纲" onClick={() => choose(undefined)}>
-                <X />
-              </button>
-            </div>
-          ) : (
-            <button
-              className="drop"
-              disabled={busy}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault();
-                pick(e.dataTransfer.files[0]);
-              }}
-              onClick={() => input.current?.click()}
-            >
-              <FileUp />
-              上传或拖入复习文件<small>TXT · MD · PDF · DOCX　最多 10 MB</small>
-            </button>
-          )}
           <p className="exam-note">
             {demo
               ? "离线模式核对正文关键词和同义词，匹配的物理考点附通用公式与适用条件。"
               : "生成时会将提纲和教材全文分批发送给所选模型，可能产生多次调用费用。请仅使用有权处理的材料。"}
-            最多 60 个考点。
+            最多 60 个考点，合计不超过 16000 字。
           </p>
           {error && (
             <p role="alert" className="error">
@@ -208,12 +183,21 @@ export default function Exam({
           )}
           <button
             className="primary generate"
-            disabled={busy || (!text.trim() && !file)}
+            disabled={busy || (!text.trim() && !files.length)}
             onClick={() => void generate()}
           >
             {busy ? <LoaderCircle className="animate-spin" /> : <Sparkles />}
             {busy ? "正在逐页匹配考点…" : "生成复习地图"}
           </button>
+          {!demo && provided && (
+            <button
+              className="try mx-auto mt-3"
+              disabled={busy}
+              onClick={() => void generate(false, true)}
+            >
+              仅用本地教材生成地图（不调用 API）
+            </button>
+          )}
           {(provided || suggested.length > 0) && (
             <div className="sheet-entry quick-review">
               <button
@@ -323,11 +307,16 @@ export default function Exam({
             <p className="map-caption">
               {result.demo
                 ? "本地正文匹配"
-                : "全文语义匹配 · " + result.batches + " 批"}
+                : "全文处理 · " + result.batches + " 批"}
               　·　已定位 {result.topics.filter((t) => t.pdf_page).length} /{" "}
               {result.topics.length} 项
               {result.demo && physics ? "　·　公式为复习提示，请对照原书" : ""}
             </p>
+            {result.notice && (
+              <p role="status" className="exam-note">
+                {result.notice}
+              </p>
+            )}
             {result.topics.map((t, i) => {
               const done = checked.includes(i),
                 page = t.pdf_page;

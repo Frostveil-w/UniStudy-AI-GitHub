@@ -62,7 +62,7 @@ async function solve(
   if (
     q.web &&
     search.engine === "off" &&
-    ["glm", "compatible"].includes(conn.service)
+    ["glm", "compatible", "ollama"].includes(conn.service)
   )
     throw new Failure("请在 API 设置中添加搜索密钥，或关闭联网搜索。");
   const book = calibrate(await requestBook(req, q.book), q.offset);

@@ -1,4 +1,5 @@
 import Persistence from "./Persistence";
+import OllamaSettings from "./OllamaSettings";
 import { useState } from "react";
 import {
   ArrowUpRight,
@@ -35,7 +36,11 @@ export default function ApiSettings({
     settings.persistent || settings.revision === "default",
   );
   const [search, openSearch] = useState(false);
-  const first = settings.service === "demo" ? "glm" : settings.service;
+  const [local, openLocal] = useState(settings.service === "ollama");
+  const first =
+    settings.service === "demo" || settings.service === "ollama"
+      ? "glm"
+      : settings.service;
   const [vendor, select] = useState<Vendor>(first);
   const [model, setModel] = useState<string>(
     settings.saved[first] || providers[first].model,
@@ -107,13 +112,37 @@ export default function ApiSettings({
         if (!busy) close();
       }}
     >
+      <div className="model-summary" role="status">
+        当前使用
+        {settings.service === "demo"
+          ? "离线演示"
+          : settings.service === "ollama"
+            ? "本地模型 · " + settings.model
+            : "云端 API · " + display(settings.service)}
+      </div>
       <div className="api-switch">
         <button
-          aria-pressed={!search}
+          aria-pressed={!search && !local}
           disabled={!!busy}
-          onClick={() => openSearch(false)}
+          onClick={() => {
+            openLocal(false);
+            openSearch(false);
+          }}
         >
-          模型服务
+          云端 API
+        </button>
+        <button
+          aria-pressed={local && !search}
+          disabled={!!busy}
+          onClick={() => {
+            setSecret("");
+            show(false);
+            reset();
+            openLocal(true);
+            openSearch(false);
+          }}
+        >
+          本地模型
         </button>
         <button
           disabled={!!busy}
@@ -130,6 +159,14 @@ export default function ApiSettings({
       </div>
       {search ? (
         <SearchSettings settings={settings} close={close} change={change} />
+      ) : local ? (
+        <OllamaSettings
+          settings={settings}
+          change={change}
+          persist={persist}
+          keep={keep}
+          lock={wait}
+        />
       ) : (
         <form
           className="api-config"
@@ -152,17 +189,19 @@ export default function ApiSettings({
               )}
             </div>
             <div className="vendors" role="group" aria-label="服务商">
-              {(Object.keys(providers) as Vendor[]).map((v) => (
-                <button
-                  key={v}
-                  type="button"
-                  aria-pressed={vendor === v}
-                  onClick={() => switchTo(v)}
-                >
-                  {providers[v].name}
-                  {settings.saved[v] && <Check aria-label="已保存" />}
-                </button>
-              ))}
+              {(Object.keys(providers) as Vendor[])
+                .filter((v) => v !== "ollama")
+                .map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    aria-pressed={vendor === v}
+                    onClick={() => switchTo(v)}
+                  >
+                    {providers[v].name}
+                    {settings.saved[v] && <Check aria-label="已保存" />}
+                  </button>
+                ))}
             </div>
             <label>
               模型
@@ -304,7 +343,7 @@ export default function ApiSettings({
             {tested && (
               <p role="status" className="test-ok">
                 <Check size={16} />
-                连接成功，模型已正常返回 JSON。
+                连接成功。已验证简短 JSON 响应，长文档处理需单独验证。
               </p>
             )}
             <div className="actions">

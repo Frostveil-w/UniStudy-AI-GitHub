@@ -1,3 +1,4 @@
+import { pageRoles } from "./page-role";
 import type { Index, Row } from "./retrieval";
 import type { HomeworkResult } from "./study";
 
@@ -148,15 +149,20 @@ function priorTerms(context: string) {
 }
 export function locate(book: Index, q: string, context = "") {
   const term = clean(q);
-  if (!indirect(term)) return matchTerm(book, term);
+  const roles = pageRoles(book);
+  if (!indirect(term)) return matchTerm(book, term, roles);
   const candidates = priorTerms(context);
   for (const candidate of candidates) {
-    const result = matchTerm(book, candidate);
+    const result = matchTerm(book, candidate, roles);
     if (result.hits.length) return result;
   }
   return { term: candidates[0] ?? "", hits: [] as Row[] };
 }
-function matchTerm(book: Index, term: string) {
+function matchTerm(
+  book: Index,
+  term: string,
+  roles: ReturnType<typeof pageRoles>,
+) {
   const label = term.match(
     /^(?:(?:公式|式子|式|方程|编号))?\(?(\d{1,3})[.-](\d{1,3})\)?$/,
   );
@@ -223,15 +229,22 @@ function matchTerm(book: Index, term: string) {
           i += line.length + 1;
         }
       }
-      const isList =
-        /目录|索引|contents|index/i.test(row.chapter) ||
-        /目\s*录/.test(row.text.slice(0, 65)) ||
-        (row.text.match(/[.·…]{4,}/g)?.length ?? 0) > 4;
+      // 明确查找习题时保留原有匹配；一般知识点查询先比较页面类型，再比较原文相关度。
+      const role = roles.get(row.pageNumber);
+      const tier =
+        role === "非正文"
+          ? 3
+          : /习题|思考题|复习题|提要|小结/.test(term)
+            ? 0
+            : role === "习题"
+              ? 2
+              : role === "提要" || role === "拓展"
+                ? 1
+                : 0;
       const score =
         Math.max(1, best) +
         Math.min(4, found) +
-        (row.text.includes("=") ? 1 : 0) -
-        (isList ? 20 : 0);
+        (row.text.includes("=") ? 1 : 0);
       const text = row.text.slice(Math.max(0, pos - 35), pos + 145).trim();
       const heading = lines
         .map((l) => l.trim())
@@ -242,15 +255,20 @@ function matchTerm(book: Index, term: string) {
             match(fold(l)),
         );
       return [
-        { score, row: { ...row, text, chapter: heading || row.chapter } },
+        { tier, score, row: { ...row, text, chapter: heading || row.chapter } },
       ];
     })
-    .sort((a, b) => b.score - a.score || a.row.pageNumber - b.row.pageNumber);
+    .sort(
+      (a, b) =>
+        a.tier - b.tier ||
+        b.score - a.score ||
+        a.row.pageNumber - b.row.pageNumber,
+    );
   const top = ranked[0]?.score ?? 0;
   return {
     term,
     hits: ranked
-      .filter((r) => r.score >= top - 4)
+      .filter((r) => r.tier === ranked[0].tier && r.score >= top - 4)
       .slice(0, 3)
       .map((r) => r.row),
   };

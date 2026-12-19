@@ -16,25 +16,77 @@ export const SourceList = z
   .max(sourceIds.length)
   .transform((xs) => [...new Set(xs)]);
 export type Engine = "serper" | "tavily";
-export function portalURL(template: string, query: string) {
-  // 替换前后要求域名一致，禁止在域名、账号或协议中插值。
+export type PortalId = "zlibrary" | "campus";
+
+// 兼容旧模板和浏览器地址栏中已编码的占位符。省略协议时只补 HTTPS。
+export function normalizePortal(input: string) {
+  const value = input
+    .trim()
+    .replace(
+      /%7b(query|q)%7d/gi,
+      (_, key: string) => "{" + key.toLowerCase() + "}",
+    );
+  return /^[a-z0-9.-]+\.[a-z0-9-]+(?::\d+)?(?:[/?#]|$)/i.test(value)
+    ? "https://" + value
+    : value;
+}
+const placeholder = /\{(?:query|q)\}/g;
+export function portalURL(input: string, query: string, kind?: PortalId) {
+  const template = normalizePortal(input);
   if (
-    !/^https:\/\/[a-z0-9.-]+(?:[/?#]|$)/i.test(template) ||
-    /[\s\\]/.test(template)
+    !/^https:\/\/[a-z0-9.-]+(?::\d+)?(?:[/?#]|$)/i.test(template) ||
+    /[\s\\\x00-\x1F\x7F]/.test(template) ||
+    /[{}]/.test(template.replace(placeholder, ""))
   )
     return;
   try {
-    const u = new URL(template.replaceAll("{q}", encodeURIComponent(query)));
+    const root = new URL(template.replace(placeholder, "test"));
     if (
-      u.protocol === "https:" &&
-      !u.username &&
-      !u.password &&
-      u.hostname.includes(".") &&
-      !/[?&](?:token|api_key|access_token|password|session)=/i.test(template)
+      root.username ||
+      root.password ||
+      !root.hostname.includes(".") ||
+      root.hostname
+        .split(".")
+        .some((part) => !part || part.startsWith("-") || part.endsWith("-")) ||
+      Array.from(root.searchParams.keys()).some((key) =>
+        /^(token|api_key|access_token|password|session|cookie|authorization)$/i.test(
+          key,
+        ),
+      ) ||
+      /[#?&](?:token|api_key|access_token|password|session|cookie|authorization)=/i.test(
+        template,
+      )
     )
-      return u.href;
-  } catch {}
+      return;
+    const term = query.trim();
+    const encoded = encodeURIComponent(term);
+    // 域名模式走 /s/，原有自定义检索路径仍按模板生成。学校首页不附加关键词。
+    if (
+      kind === "zlibrary" &&
+      /^\/+$/u.test(root.pathname) &&
+      !root.search &&
+      !root.hash
+    ) {
+      if (!term || term === "." || term === "..") return;
+      return root.origin + "/s/" + encoded;
+    }
+    if (!term && template.includes("{")) return;
+    const result = new URL(template.replace(placeholder, () => encoded));
+    if (result.origin === root.origin) return result.href;
+  } catch {
+    /* 无效端口、非法字符等由设置面板提示用户修正 */
+  }
 }
+
+export function schoolSearch(school: string, engine: "baidu" | "google") {
+  if (!school.trim()) return;
+  const base =
+    engine === "baidu"
+      ? "https://www.baidu.com/s?wd="
+      : "https://www.google.com/search?q=";
+  return base + encodeURIComponent(school.trim() + " 图书馆 电子资源");
+}
+
 export const Portal = z
   .string()
   .trim()
@@ -120,4 +172,23 @@ export function rank(book: BookQuery, item: CatalogEntry) {
   }
   if (isbn && isbnValue(item.isbn)) return { score: 0, match: "ISBN 不同" };
   return { score, match: tags.join(" · ") || "待核对" };
+}
+
+// 设置面板、前端快捷入口和 API 使用同一规则。旧模板保留 ISBN 优先的约定。
+export function portalLink(
+  id: PortalId,
+  input: string,
+  book: BookQuery,
+): PortalLink | undefined {
+  const template = normalizePortal(input);
+  const domain = id === "zlibrary" && /^https:\/\/[^/?#]+\/*$/i.test(template);
+  const query = domain ? book.title.trim() : keyword(book).trim();
+  const url = portalURL(template, query, id);
+  if (url)
+    return {
+      source: labels[id],
+      url,
+      query,
+      prefilled: domain || template.includes("{"),
+    };
 }

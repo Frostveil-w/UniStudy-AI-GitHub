@@ -22,6 +22,7 @@ import SourceSettings from "./SourceSettings";
 import Matcher from "./Matcher";
 import Bookshelf, { shelf, lastPage } from "./Bookshelf";
 import Chat from "./Chat";
+import { MaterialsProvider } from "./Materials";
 import PhoneLink, { useInstall } from "./PhoneLink";
 import { useStudySync, type Incoming } from "./StudySync";
 import { sample } from "@/lib/sample";
@@ -166,8 +167,16 @@ export default function Workspace({
   function close() {
     open("");
   }
-  function load(b: Book) {
-    warn("");
+  // 学校名只保留在当前工作台，便于再次打开书源设置时查找图书馆。
+  const [school, rememberSchool] = useState("");
+  function load(b: Book, imported = false) {
+    warn(
+      imported
+        ? "PDF 已导入。请核对印刷页码，在阅读器顶部「偏移」中校准 Offset（当前 " +
+            b.offset +
+            " 页）。"
+        : "",
+    );
     scanWarning("");
     deliver(undefined);
     setBook(b);
@@ -389,6 +398,8 @@ export default function Workspace({
       )}
       <div className="panels">
         <Reader
+          settings={settings}
+          configure={configure}
           phone={phone}
           visible={!mobile}
           linked={connected}
@@ -399,21 +410,25 @@ export default function Workspace({
           expand={() => expand(!focus)}
           changeOffset={calibrate}
         />
-        <Chat
-          linked={connected}
-          key={"chat-" + book.id}
-          book={book}
-          locate={locate}
-          setOffset={calibrate}
-          incoming={incoming}
-          history={dialog === "history"}
-          close={close}
-          settings={settings}
-          configure={configure}
-        />
+        <MaterialsProvider settings={settings}>
+          <Chat
+            linked={connected}
+            key={"chat-" + book.id}
+            book={book}
+            locate={locate}
+            setOffset={calibrate}
+            incoming={incoming}
+            history={dialog === "history"}
+            close={close}
+            settings={settings}
+            configure={configure}
+          />
+        </MaterialsProvider>
       </div>
       {["upload", "match", "lookup"].includes(dialog) && (
         <Matcher
+          school={school}
+          rememberSchool={rememberSchool}
           phone={phone}
           settings={settings}
           close={close}
@@ -431,6 +446,7 @@ export default function Workspace({
       )}
       {dialog === "origins" && (
         <SourceSettings
+          school={school}
           settings={settings}
           change={change}
           close={() => open("books")}

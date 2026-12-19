@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import katex from "katex";
 import { buildMap, buildCheatSheet } from "../lib/outline";
+import { pageRoles } from "../lib/page-role";
+import { locate } from "../lib/locator";
 import { topicSearch } from "../lib/topic-search";
 import { physicsCards } from "../lib/physics";
 import { mechanicsAndHeat, bookTopics } from "../lib/review-plan";
@@ -112,4 +114,157 @@ test("物理复习卡的全部公式可由实际 KaTeX 渲染，换章后按物�
       katex.renderToString(formula, { throwOnError: true }),
     );
   }
+});
+
+// 使用与实书无关的章节、顺序和偏移量，防止按给定页号修正。
+test("正文优先于习题、章末提要及其无标题续页，问答与地图排序一致", async () => {
+  const book = pages(
+    "第一章 习题\n圆周运动\n求角速度？",
+    "1.2 运动\n物体沿着圆周运动，速度方向不断变化。参见习题 1.2。",
+    "提 要\n1. 圆周运动\n角速度和切向加速度。",
+    "17\n第一章 运动\n2 · 圆周运动\n角速度、法向加速度、切向加速度。",
+    "思考题\n求圆周运动的周期？",
+    "2.1 圆周运动\n第二章的讲解。",
+  );
+  book.rows[5].chapter = "第二章";
+  assert.deepEqual(
+    [...pageRoles(book).values()],
+    ["习题", "正文", "提要", "提要", "习题", "正文"],
+  );
+  assert.ok(locate(book, "圆周运动在哪一页").hits.length);
+  assert.equal(
+    locate(book, "圆周运动在哪一页").hits.every((p) =>
+      [5, 9].includes(p.pageNumber),
+    ),
+    true,
+  );
+  const map = await buildMap(
+    "圆周运动",
+    book,
+    demo,
+    new AbortController().signal,
+  );
+  assert.equal(map.topics[0].pdf_page, 9);
+  assert.equal(map.topics[0].book_page, 6);
+  assert.equal(map.notice, undefined);
+});
+test("同章相邻小节能覆盖合并考点，缺失其中一项不能靠习题补齐", async () => {
+  const index = pages(
+    "2.3 动能定理\n合力做功决定动能变化。",
+    "其他内容",
+    "2.4 势能\n保守力做功与势能有关。",
+    "本章小结\n动能定理与势能\n弹性势能",
+  );
+  const query = "动能定理与势能";
+  assert.equal(topicSearch(index)(query)?.row.pageNumber, 4);
+  index.rows[2].chapter = "另一章";
+  const map = await buildMap(query, index, demo, new AbortController().signal);
+  assert.equal(map.topics[0].pdf_page, 7);
+  assert.match(map.notice!, /提要.*7/);
+  assert.equal(
+    topicSearch(pages("动能定理\n合力做功", "习题\n动能定理与势能怎样计算？"))(
+      query,
+    ),
+    undefined,
+  );
+});
+test("模型给习题和提要打满分也不会覆盖正文，漏选时由本地正文接管", async (t) => {
+  const book = pages(
+    "习题\n圆周运动过程中求出角速度？",
+    "提要\n伯努利方程表示能量守恒。",
+    "1.3 圆周运动\n速度方向沿切线方向。",
+    "2.4 伯努利方程\n沿流线讨论理想流体。",
+  );
+  let calls = 0;
+  const topics = ["圆周运动", "伯努利方程"];
+  t.mock.method(
+    globalThis,
+    "fetch",
+    async (_url: string, init: RequestInit) => {
+      const prompt = JSON.parse(String(init.body)).messages.at(-1).content;
+      const items = [
+        {
+          topic_id: 1,
+          pdf_page: 4,
+          score: 5,
+          anchor: "圆周运动过程中求出角速度",
+          core_summary: "错选习题",
+        },
+        {
+          topic_id: 2,
+          pdf_page: 5,
+          score: 5,
+          anchor: "伯努利方程表示能量守恒",
+          core_summary: "错选提要",
+        },
+        {
+          topic_id: 1,
+          pdf_page: 6,
+          score: 3,
+          anchor: "速度方向沿切线方向",
+          core_summary: "正文讲解",
+        },
+      ];
+      if (calls)
+        assert.deepEqual(
+          JSON.parse(prompt.split("\n").at(-1)).pages.map(
+            (p: { role: string }) => p.role,
+          ),
+          ["习题", "提要", "正文", "正文"],
+        );
+      const content = JSON.stringify(calls++ ? { matches: items } : { topics });
+      return Response.json({ choices: [{ message: { content } }] });
+    },
+  );
+  const map = await buildMap(
+    topics.join("\n"),
+    book,
+    { service: "deepseek", model: "deepseek-flash", key: "fixture-only" },
+    new AbortController().signal,
+  );
+  assert.deepEqual(
+    map.topics.map((p) => p.pdf_page),
+    [6, 7],
+  );
+  assert.equal(map.topics[0].core_summary, "正文讲解");
+  assert.doesNotMatch(JSON.stringify(map), /错选/);
+  assert.match(map.notice!, /本地正文复核 1 项/);
+});
+
+test("模型命中后文应用时优先同名小节，跳转时不沿用旧页摘要", async (t) => {
+  const index = pages(
+    "1.6 圆周运动\n质点沿圆周运动时，速度始终与半径垂直。",
+    "后续推导",
+    "其他内容",
+    "刚体上质点绕固定轴做圆周运动。",
+  );
+  const replies = [
+    { topics: ["圆周运动"] },
+    {
+      matches: [
+        {
+          topic_id: 1,
+          pdf_page: 7,
+          score: 5,
+          anchor: "质点绕固定轴做圆周运动",
+          core_summary: "后文刚体应用",
+        },
+      ],
+    },
+  ];
+  t.mock.method(globalThis, "fetch", async () =>
+    Response.json({
+      choices: [{ message: { content: JSON.stringify(replies.shift()) } }],
+    }),
+  );
+  const map = await buildMap(
+    "圆周运动",
+    index,
+    { service: "deepseek", model: "deepseek-flash", key: "fixture-only" },
+    new AbortController().signal,
+  );
+  assert.equal(map.topics[0].pdf_page, 4);
+  assert.equal(map.topics[0].book_page, 1);
+  assert.doesNotMatch(map.topics[0].core_summary, /后文刚体应用/);
+  assert.match(map.notice!, /同名小节正文/);
 });

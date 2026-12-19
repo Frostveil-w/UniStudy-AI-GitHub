@@ -6,6 +6,7 @@ import { schemaFor } from "@/lib/schema";
 import { connectionFor } from "@/lib/session";
 import { calibrate } from "@/lib/retrieval";
 import { outlineFile } from "@/lib/outline-file";
+import { materialTotalMB, materialError } from "@/lib/limits";
 import { buildMap } from "@/lib/outline";
 export const runtime = "nodejs";
 export function GET() {
@@ -13,7 +14,7 @@ export function GET() {
 }
 // 文本输入和文件上传可同时使用，按粘贴文本、文件正文的顺序合并。
 export async function POST(req: Request) {
-  return api(req, 11 * 1024 ** 2, async () => {
+  return api(req, (materialTotalMB + 1) * 1024 ** 2, async () => {
     const form = req.headers
       .get("content-type")
       ?.includes("multipart/form-data")
@@ -49,10 +50,24 @@ export async function POST(req: Request) {
           "），完成后再生成全书地图。",
         409,
       );
-    const file = form?.get("file");
-    const content = file instanceof File ? await outlineFile(file) : "";
-    if (file instanceof File && !content.trim())
-      throw new Failure("文件没有文字层，请先做 OCR 或直接粘贴提纲");
+    const files = (form?.getAll("file") ?? []).filter(
+      (item): item is File => item instanceof File,
+    );
+    const error = materialError(files, true);
+    if (error) throw new Failure(error);
+    const parts: string[] = [];
+    for (const file of files) {
+      const content = await outlineFile(file);
+      if (!content.trim())
+        throw new Failure(file.name + " 没有可读取的文字，请检查文字层");
+      parts.push(content);
+      if (parts.join("\n").length > 16000)
+        throw new Failure(
+          "教材映射的提纲超过 16000 字，长课件请使用「资料整理」",
+          413,
+        );
+    }
+    const content = parts.join("\n");
     return ReviewMap.parse(
       await buildMap(
         [data.text, content].join("\n").trim(),

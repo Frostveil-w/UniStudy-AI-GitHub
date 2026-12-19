@@ -1,6 +1,11 @@
 import { pdfMB, pdfBytes } from "@/lib/limits";
 import SourceSettings from "./SourceSettings";
-import { isbnValue, labels, type CatalogEntry } from "@/lib/catalog";
+import {
+  isbnValue,
+  labels,
+  type PortalId,
+  type CatalogEntry,
+} from "@/lib/catalog";
 import { SlidersHorizontal } from "lucide-react";
 import BookSearch from "./BookSearch";
 import { textOnly, type Settings } from "@/lib/providers";
@@ -11,6 +16,8 @@ import { Modal, Sources, request } from "./Common";
 // 每一步保留输入，切换教材成功后才替换当前工作区。
 export default function Matcher({
   phone,
+  school,
+  rememberSchool,
   close,
   load,
   direct,
@@ -19,8 +26,10 @@ export default function Matcher({
   settings,
 }: {
   phone: boolean;
+  school: string;
+  rememberSchool: (name: string) => void;
   close: () => void;
-  load: (b: Book) => void;
+  load: (b: Book, imported?: boolean) => void;
   direct: boolean;
   lookup: boolean;
   changeSettings: (s: Settings) => void;
@@ -28,10 +37,16 @@ export default function Matcher({
 }) {
   const [step, set] = useState(lookup ? 4 : direct ? 3 : 0),
     [candidate, save] = useState<Match>();
-  const [config, configure] = useState(false);
+  const [config, configure] = useState<PortalId | "all" | null>(null);
+  const [searchVersion, refresh] = useState(0);
+  const drop = useRef<HTMLButtonElement>(null);
+  function revealUpload() {
+    drop.current?.focus({ preventScroll: true });
+    drop.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+  }
   const [selected, select] = useState<CatalogEntry>();
   const [fields, change] = useState({
-    school: "",
+    school,
     major: "",
     course: "",
     teacher: "",
@@ -50,7 +65,7 @@ export default function Matcher({
       className="try"
       type="button"
       disabled={busy}
-      onClick={() => configure(true)}
+      onClick={() => configure("all")}
     >
       <SlidersHorizontal />
       教材来源 · {settings.sourceState.enabled.length}
@@ -116,7 +131,7 @@ export default function Matcher({
           undefined,
           { "x-study-title": encodeURIComponent(title) },
         );
-        load(book);
+        load(book, true);
       } else {
         if (
           step === 2 &&
@@ -128,6 +143,7 @@ export default function Matcher({
           JSON.stringify(fields),
           settings.revision,
         );
+        rememberSchool(fields.school.trim());
         save(result);
         next(1);
       }
@@ -185,7 +201,9 @@ export default function Matcher({
                   ? "当前为离线演示，仅展示候选流程。"
                   : settings.search === "off" &&
                       (textOnly(settings.service, settings.model) ||
-                        ["glm", "compatible"].includes(settings.service))
+                        ["glm", "compatible", "ollama"].includes(
+                          settings.service,
+                        ))
                     ? "当前模型仅根据线索推测，不联网。"
                     : "将使用所填课程信息联网查询教材。"}
               </p>
@@ -252,7 +270,10 @@ export default function Matcher({
                     <div className="shrink-0">{sourceButton}</div>
                   </div>
                   <BookSearch
-                    key={settings.revision}
+                    key={searchVersion}
+                    sources={settings.sourceState}
+                    configure={phone ? undefined : configure}
+                    revealUpload={revealUpload}
                     book={candidate}
                     onSelect={(entry) => {
                       select(entry);
@@ -290,12 +311,16 @@ export default function Matcher({
                 onChange={(e) => choose(e.target.files?.[0])}
               />
               <button
+                ref={drop}
+                disabled={busy}
                 className="drop"
                 type="button"
                 onClick={() => picker.current?.click()}
                 onDragOver={(e) => e.preventDefault()}
                 onDrop={(e) => {
                   e.preventDefault();
+                  if (busy) return;
+                  warn("");
                   choose(e.dataTransfer.files[0]);
                 }}
               >
@@ -390,9 +415,14 @@ export default function Matcher({
       {config && (
         <SourceSettings
           settings={settings}
-          close={() => configure(false)}
+          school={fields.school}
+          focus={config === "all" ? undefined : config}
+          close={() => configure(null)}
           change={(s) => {
-            select(undefined);
+            if (config === "all") {
+              select(undefined);
+              refresh((v) => v + 1);
+            }
             changeSettings(s);
           }}
         />

@@ -38,14 +38,14 @@ function terms(text: string) {
 export async function extract(
   bytes: Uint8Array,
   offset: number,
-  textbook = false,
+  textbook: boolean | "material" = false,
   forceOCR = false,
 ): Promise<Index> {
   if (Buffer.from(bytes.subarray(0, 1024)).indexOf("%PDF-") < 0)
     throw new Failure("请选择有效的 PDF 文件");
   const pdf = await import("pdfjs-dist/legacy/build/pdf.mjs");
   const assets = path.resolve("public/pdfjs") + path.sep;
-  const key = textbook ? scanKey(bytes) : undefined;
+  const key = textbook === true ? scanKey(bytes) : undefined;
   let background = false;
   const task = pdf.getDocument({
     wasmUrl: assets + "wasm/",
@@ -72,7 +72,7 @@ export async function extract(
         .join("")
         .replace(/(?<=\p{Script=Han})[ \t]+(?=\p{Script=Han})/gu, "")
         .trim();
-      const text = raw.slice(0, 10000);
+      const text = textbook === "material" ? raw : raw.slice(0, 10000);
       size += text.length;
       if (size > 3500000) throw new Failure("文字量过大，请按章节拆分后上传");
       const title = text
@@ -95,7 +95,7 @@ export async function extract(
       page.cleanup();
     }
     const index: Index = { rows, sections, df, offset, at: Date.now() };
-    if (key) {
+    if (key || textbook === "material") {
       const run = await prepareScan(
         doc,
         index,
@@ -121,7 +121,9 @@ export async function extract(
         },
         forceOCR,
       );
-      if (run) {
+      // 临时资料等本机 OCR 结束再返回，避免拿到仍为空的文本页。
+      if (run && textbook === "material") await run();
+      else if (run) {
         background = true;
         void run()
           .finally(() => task.destroy())
@@ -256,4 +258,27 @@ export function grounded(
       return chapter ? [{ ...ref, chapter }] : [];
     }),
   };
+}
+
+// 选区已给出物理页，直接取相邻页。未完成 OCR 的空行也占一页，不能过滤后再取下标。
+export function selectionContext(book: Index, page: number) {
+  if (!Number.isInteger(page) || page < 1 || page > book.rows.length)
+    throw new Failure("选区页码超出教材范围，请重新选择");
+  return book.rows.slice(Math.max(0, page - 2), page + 1).flatMap((row) => {
+    const text = row.text.trim();
+    if (!text) return [];
+    // 前页取结尾，后页取开头。当前页保留完整的已索引正文。
+    return [
+      {
+        pageNumber: row.pageNumber,
+        chapter: row.chapter,
+        text:
+          row.pageNumber < page
+            ? text.slice(-1500)
+            : row.pageNumber > page
+              ? text.slice(0, 1500)
+              : text,
+      },
+    ];
+  });
 }

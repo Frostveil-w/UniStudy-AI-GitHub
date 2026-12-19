@@ -74,7 +74,7 @@ function permitted(path: string, method: string) {
   if (path === "/api/mistakes")
     return ["GET", "POST", "PATCH", "DELETE"].includes(method);
   if (method === "POST")
-    return /^\/api\/(?:sync|library|index|index-status|map-outline|cheat-sheet|solve-homework|match-book|search-pdf|download-pdf)$/.test(
+    return /^\/api\/(?:sync|library|index|index-status|map-outline|materials(?:\/extract)?|cheat-sheet|explain-selection|solve-homework|match-book|search-pdf|download-pdf)$/.test(
       path,
     );
   if (method !== "GET" && method !== "HEAD") return false;

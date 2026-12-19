@@ -1,6 +1,13 @@
 import type { SourceState } from "./catalog";
 // 可交给浏览器的公开信息。服务端 API Key 永远不属于 Settings。
 export const providers = {
+  ollama: {
+    name: "Ollama",
+    model: "qwen3.5:9b",
+    link: "https://ollama.com/download",
+    baseUrl: process.env.OLLAMA_BASE_URL || "http://127.0.0.1:11434/v1",
+    apiKey: "ollama",
+  },
   deepseek: {
     name: "DeepSeek",
     model: "deepseek-flash",
@@ -37,6 +44,7 @@ export type Settings = {
   defaultService: Service;
   usingDefault: boolean;
   compatibleBase: string;
+  ollamaBase?: string;
   search: "serper" | "tavily" | "off";
   customSearch: boolean;
   persistent: boolean;

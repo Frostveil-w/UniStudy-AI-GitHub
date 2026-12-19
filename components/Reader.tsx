@@ -3,6 +3,7 @@ import { useEffect, useState, useRef, useLayoutEffect } from "react";
 type PdfEngine = typeof import("react-pdf");
 import {
   List,
+  ScanText,
   Bookmark,
   ChevronLeft,
   ChevronRight,
@@ -12,6 +13,8 @@ import {
   Minimize,
   X,
 } from "lucide-react";
+import SelectionAssistant from "./SelectionAssistant";
+import type { Settings } from "@/lib/providers";
 import { shelf } from "./Bookshelf";
 import OffsetControl from "./OffsetControl";
 import type { Book } from "@/lib/schema";
@@ -29,8 +32,14 @@ const shelfOptions = {
   disableStream: true,
   disableAutoFetch: true,
 };
+function fittedWidth(el: HTMLDivElement) {
+  const width = el.clientWidth;
+  return Math.min(850, width - (width < 540 ? 24 : Math.round(width * 0.115)));
+}
 export default function Reader({
   book,
+  settings,
+  configure,
   phone,
   visible,
   linked,
@@ -40,6 +49,8 @@ export default function Reader({
   changeOffset,
 }: {
   book: Book;
+  settings: Settings;
+  configure: () => void;
   phone: boolean;
   visible: boolean;
   linked: boolean;
@@ -53,6 +64,7 @@ export default function Reader({
     [width, setWidth] = useState(0);
   const [marks, setMarks] = useState<number[]>([]),
     [list, setList] = useState(false);
+  const [assistant, setAssistant] = useState(false);
   const canPreview = book.saved || book.id === "sample";
   const [compat, switchReader] = useState(
     !!canPreview &&
@@ -107,18 +119,26 @@ export default function Reader({
   useLayoutEffect(() => {
     const el = view.current!;
     const observer = new ResizeObserver(() => {
-      if (el.clientWidth > 0)
-        setWidth(
-          Math.min(
-            850,
-            el.clientWidth -
-              (el.clientWidth < 540 ? 24 : Math.round(el.clientWidth * 0.115)),
-          ),
-        );
+      if (el.clientWidth > 0) setWidth(fittedWidth(el));
     });
     observer.observe(el);
     return () => observer.disconnect();
   }, []);
+  // 重排时浏览器会先压缩滚动范围，再更新画布。稳定两帧后再接收滚动页码。
+  const resizing = useRef(false);
+  useLayoutEffect(() => {
+    if (!ready || !w) return;
+    resizing.current = true;
+    let frame = requestAnimationFrame(() => {
+      frame = requestAnimationFrame(() => {
+        resizing.current = false;
+      });
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      resizing.current = false;
+    };
+  }, [ready, stride, visible]);
   // 每页占固定的滚动槽，只挂载视口附近的画布。混合页幅时等比缩小。
   function go(n: number, smooth = true) {
     const value = Math.max(1, Math.min(book.count, n));
@@ -199,6 +219,7 @@ export default function Reader({
           <div
             className={"sheet " + (flash && target.page === n ? "flash" : "")}
             key={n}
+            data-pdf-page={n}
             style={{ width: w, height: h, top: (n - 1) * stride }}
           >
             {compat ? (
@@ -231,7 +252,10 @@ export default function Reader({
           <button
             className={"tool " + (list ? "on" : "")}
             title="目录与书签"
-            onClick={() => setList(!list)}
+            onClick={() => {
+              setAssistant(false);
+              setList(!list);
+            }}
           >
             <List />
             <span className="toolLabel">目录</span>
@@ -246,6 +270,19 @@ export default function Reader({
             }
           >
             <Bookmark fill={marked ? "currentColor" : "none"} />
+          </button>
+          <button
+            className={"tool explain-toggle " + (assistant ? "on" : "")}
+            title="框选/划词解释"
+            aria-label="框选/划词解释"
+            aria-pressed={assistant}
+            onClick={() => {
+              setList(false);
+              setAssistant(!assistant);
+            }}
+          >
+            <ScanText />
+            <span>公式助手</span>
           </button>
         </div>
         <div className="flex items-center gap-1">
@@ -336,6 +373,18 @@ export default function Reader({
           </button>
         </div>
       </div>
+      {assistant && (
+        <SelectionAssistant
+          key={String(compat)}
+          view={view}
+          book={book}
+          settings={settings}
+          configure={configure}
+          compat={compat}
+          phone={phone}
+          close={() => setAssistant(false)}
+        />
+      )}
       {list && (
         <aside className="outline">
           <div className="flex justify-between items-center">
@@ -373,6 +422,8 @@ export default function Reader({
             !ready ||
             !w ||
             !el.clientHeight ||
+            resizing.current ||
+            fittedWidth(el) !== width ||
             el.scrollHeight + 1 < stride * book.count
           )
             return;

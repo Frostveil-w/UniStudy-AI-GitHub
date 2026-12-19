@@ -1,9 +1,8 @@
 import { pdfBytes } from "./limits";
 import {
   labels,
-  portalURL,
+  portalLink,
   rank,
-  keyword,
   type CatalogEntry,
   type PortalLink,
   type SourcePlan,
@@ -207,16 +206,8 @@ export async function discover(book: BookInfo, plan: SourcePlan) {
   for (const id of enabled) {
     const name = labels[id];
     if (id === "zlibrary" || id === "campus") {
-      const query = keyword(book),
-        template = plan[id],
-        url = portalURL(template, query);
-      if (url)
-        portals.push({
-          source: name,
-          url,
-          query,
-          prefilled: template.includes("{q}"),
-        });
+      const link = portalLink(id, plan[id], book);
+      if (link) portals.push(link);
       if (id === "zlibrary" && token)
         jobs.push({
           name,
