@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { BookOpen, Trash2, LoaderCircle } from "lucide-react";
+import { BookOpen, Pencil, Trash2, LoaderCircle } from "lucide-react";
 import type { Book, ShelfItem, ShelfState } from "@/lib/schema";
 import { sample } from "@/lib/sample";
 
@@ -9,6 +9,7 @@ export function shelf(
   command:
     | { action: "restore" | "list" }
     | { action: "remove" | "select" | "rescan"; id: string }
+    | { action: "rename"; id: string; title: string }
     | { action: "page"; id: string; page: number }
     | { action: "offset"; id: string; offset: number },
 ) {
@@ -51,12 +52,16 @@ export default function Bookshelf({
   current,
   phone,
   load,
+  renamed,
 }: {
   current: Book;
   phone: boolean;
   load: (book: Book) => void;
+  renamed: (id: string, title: string) => void;
 }) {
   const [items, setItems] = useState<ShelfItem[]>(),
+    [editing, edit] = useState(""),
+    [title, type] = useState(""),
     [confirm, choose] = useState(""),
     [pending, setPending] = useState(""),
     [error, warn] = useState("");
@@ -73,6 +78,22 @@ export default function Bookshelf({
       alive = false;
     };
   }, []);
+  // 改名不触发切书，保留阅读位置、对话与当前复习地图。
+  async function renameBook(id: string) {
+    if (pending || !title.trim()) return;
+    setPending(id);
+    warn("");
+    try {
+      const result = await shelf({ action: "rename", id, title: title.trim() });
+      setItems(result.items);
+      renamed(id, title.trim());
+      edit("");
+    } catch (e) {
+      warn((e as Error).message);
+    } finally {
+      setPending("");
+    }
+  }
   async function perform(action: "select" | "remove", id: string) {
     setPending(id);
     warn("");
@@ -147,17 +168,80 @@ export default function Bookshelf({
                     </small>
                   </span>
                 </button>
+                {!phone && (
+                  <button
+                    type="button"
+                    className="icon"
+                    title="重命名教材"
+                    aria-label={"重命名 " + item.title}
+                    disabled={!!pending}
+                    onClick={() => {
+                      warn("");
+                      choose("");
+                      type(item.title);
+                      edit(item.id);
+                    }}
+                  >
+                    <Pencil />
+                  </button>
+                )}
                 <button
                   className="icon"
                   hidden={phone}
                   title="从书架移除"
                   disabled={!!pending}
                   aria-label={"移除 " + item.title}
-                  onClick={() => choose(confirm === item.id ? "" : item.id)}
+                  onClick={() => {
+                    edit("");
+                    choose(confirm === item.id ? "" : item.id);
+                  }}
                 >
                   <Trash2 />
                 </button>
               </div>
+              {editing === item.id && (
+                <form
+                  className="shelf-rename"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void renameBook(item.id);
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      edit("");
+                    }
+                  }}
+                >
+                  <input
+                    aria-label="新教材名称"
+                    autoFocus
+                    required
+                    maxLength={300}
+                    value={title}
+                    onFocus={(e) => e.target.select()}
+                    onChange={(e) => type(e.target.value)}
+                    disabled={!!pending}
+                  />
+                  <button
+                    type="button"
+                    className="try"
+                    disabled={!!pending}
+                    onClick={() => {
+                      warn("");
+                      edit("");
+                    }}
+                  >
+                    取消
+                  </button>
+                  <button
+                    className="primary"
+                    disabled={!title.trim() || !!pending}
+                  >
+                    保存
+                  </button>
+                </form>
+              )}
               {confirm === item.id && (
                 <div className="shelf-confirm">
                   <p>

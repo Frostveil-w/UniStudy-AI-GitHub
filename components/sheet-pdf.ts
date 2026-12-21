@@ -18,11 +18,8 @@ async function fontCSS(rule: CSSFontFaceRule, base: string) {
   );
 }
 
-async function rasterize(paper: HTMLElement) {
-  const width = paper.offsetWidth,
-    height = paper.offsetHeight;
-  const copy = paper.cloneNode(true) as HTMLElement;
-  copy.querySelectorAll("button,.katex-mathml").forEach((el) => el.remove());
+// 整份 PDF 只收集一次样式、嵌入一次字体资源。
+async function sheetCSS() {
   const css: (string | Promise<string>)[] = [];
   for (const sheet of Array.from(document.styleSheets)) {
     if (sheet.href && new URL(sheet.href).origin !== location.origin) continue;
@@ -39,10 +36,19 @@ async function rasterize(paper: HTMLElement) {
     }
   }
   // 独立文档不继承工作台布局，只带入纸面排版和公式所需的基础样式。
-  const style = document.createElement("style");
-  style.textContent =
+  return (
     "*{box-sizing:border-box;margin:0;padding:0;border:0 solid}svg{display:block}" +
-    (await Promise.all(css)).join("\n");
+    (await Promise.all(css)).join("\n")
+  );
+}
+
+async function rasterize(paper: HTMLElement, css: string) {
+  const width = paper.offsetWidth,
+    height = paper.offsetHeight;
+  const copy = paper.cloneNode(true) as HTMLElement;
+  copy.querySelectorAll("button,.katex-mathml").forEach((el) => el.remove());
+  const style = document.createElement("style");
+  style.textContent = css;
   copy.prepend(style);
   copy.lang = "zh-CN";
   const xml = new XMLSerializer().serializeToString(copy);
@@ -66,28 +72,57 @@ async function rasterize(paper: HTMLElement) {
   ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
   return canvas;
 }
-// 在本机导出高清 A4 单页，保留原生打印入口供矢量打印。
-export async function downloadSheet(paper: HTMLElement, title: string) {
-  await document.fonts.ready;
-  const [canvas, { PDFDocument, PageSizes }] = await Promise.all([
-    rasterize(paper),
-    import("pdf-lib"),
-  ]);
-  const blob = await new Promise<Blob>((resolve, reject) =>
-    canvas.toBlob(
-      (b) => (b ? resolve(b) : reject(new Error("导出失败"))),
-      "image/png",
-    ),
-  );
+// 依次写入每一张 A4，及时释放画布，避免长提纲同时占用多份 300 dpi 位图。
+export async function buildSheetPdf(
+  pages: Iterable<Uint8Array> | AsyncIterable<Uint8Array>,
+  title: string,
+) {
+  const { PDFDocument, PageSizes } = await import("pdf-lib");
   const doc = await PDFDocument.create();
   doc.setTitle(title + " · 考前速查表");
   doc.setCreator("UniStudy AI");
-  const page = doc.addPage(PageSizes.A4);
-  const img = await doc.embedPng(await blob.arrayBuffer());
-  const width = page.getWidth(),
-    height = (width * canvas.height) / canvas.width;
-  page.drawImage(img, { x: 0, y: page.getHeight() - height, width, height });
-  const bytes = await doc.save();
+  for await (const png of pages) {
+    const img = await doc.embedPng(png);
+    const page = doc.addPage(PageSizes.A4);
+    const scale = Math.min(
+      page.getWidth() / img.width,
+      page.getHeight() / img.height,
+    );
+    const width = img.width * scale,
+      height = img.height * scale;
+    page.drawImage(img, {
+      x: (page.getWidth() - width) / 2,
+      y: page.getHeight() - height,
+      width,
+      height,
+    });
+    await img.embed();
+  }
+  if (!doc.getPageCount()) throw Error("没有可导出的考点");
+  return doc.save();
+}
+
+export async function downloadSheet(papers: HTMLElement[], title: string) {
+  await document.fonts.ready;
+  const css = await sheetCSS();
+  async function* render() {
+    for (const paper of papers) {
+      if (!paper.offsetWidth) throw Error("预览已关闭");
+      const canvas = await rasterize(paper, css);
+      try {
+        const blob = await new Promise<Blob>((resolve, reject) =>
+          canvas.toBlob(
+            (b) => (b ? resolve(b) : reject(Error("导出失败"))),
+            "image/png",
+          ),
+        );
+        yield new Uint8Array(await blob.arrayBuffer());
+      } finally {
+        canvas.width = canvas.height = 0;
+      }
+    }
+  }
+  const bytes = await buildSheetPdf(render(), title);
   const url = URL.createObjectURL(
     new Blob([new Uint8Array(bytes)], { type: "application/pdf" }),
   );

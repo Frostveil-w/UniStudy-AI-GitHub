@@ -25,7 +25,7 @@ export type SyncData = {
   active: boolean;
   session?: string;
   peers?: number;
-  current?: { id: string; offset?: number; page?: number };
+  current?: { id: string; title?: string; offset?: number; page?: number };
   cursor?: number;
   turns?: SharedTurn[];
   revision?: string;

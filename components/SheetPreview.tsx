@@ -1,4 +1,5 @@
 "use client";
+import { sheetLayout, topicLabel, type SheetPage } from "@/lib/sheet-layout";
 import { useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, Printer, Undo2, RotateCcw, X } from "lucide-react";
@@ -13,20 +14,23 @@ import { Modal, MathText } from "./Common";
 type Props = {
   book: Book;
   sheet: CheatSheet;
+  pageCount: number;
+  setPageCount: (n: number) => void;
   small: boolean;
   resize: (value: boolean) => void;
   removed: number[];
   remove: (ids: number[]) => void;
   close: () => void;
 };
+
 type Problem = "waiting" | "height" | "width" | "math" | "empty" | "ready";
 const messages: Record<Problem, string> = {
   waiting: "正在检查排版…",
-  ready: "A4 · 1 页",
+  ready: "",
   empty: "已移除全部考点，请恢复条目。",
-  height: "内容超出一页，请调小字号或删减条目。",
-  width: "有公式超出栏宽，请调小字号或移除标记条目。",
-  math: "有公式无法正确显示，请移除标记条目或重新生成。",
+  height: "单个考点超过一整栏，请调小字号或缩短该条内容。",
+  width: "有公式超出栏宽，请调小字号或检查标记条目。",
+  math: "有公式无法正确显示，请检查标记条目。",
 };
 // 书名取自当前教材。去掉文件扩展名、重复下载编号及末尾域名，保留作者和版本。
 function sheetMeta(book: Book) {
@@ -42,36 +46,39 @@ function sheetMeta(book: Book) {
     physics: mechanicsAndHeat(book),
   };
 }
+
+// 保留教材原章节号并明确标注为“章”，与从 1 开始的考点序号区分。
 function chapterLabel(chapter: string) {
-  const m = chapter.match(
-    /^(?:第([一二三四五六七八九十百零\d]+)章|chapter\s+(\d+))[\s:：.、-]*(.+)$/i,
-  );
+  const m = chapter
+    .trim()
+    .match(
+      /^(?:第\s*([一二三四五六七八九十百零〇\d]+)\s*章|chapter\s+(\d+))\s*[:：.、-]?\s*(.*)$/i,
+    );
   return m ? (
     <>
-      <i>{(m[1] || m[2]).padStart(/^\d$/.test(m[1] || m[2]) ? 2 : 1, "0")}</i>
+      <i>第{m[1] || m[2]}章</i>
       {m[3]}
     </>
   ) : (
     chapter
   );
 }
-// 根据真实公式高度确定断点，整条移动，保证标题和正文不跨栏。
-function splitRows(rows: HTMLElement[]) {
-  const heights = rows.map((row) => row.offsetHeight);
-  let delta = heights.reduce((sum, h) => sum + h, 0),
-    best = Math.abs(delta),
-    split = rows.length;
-  for (let i = 0; i < rows.length; i++) {
-    delta -= heights[i] * 2;
-    const cost = Math.abs(delta) + (rows[i + 1]?.querySelector("h3") ? 0 : 36);
-    if (cost < best) {
-      best = cost;
-      split = i + 1;
-    }
-  }
-  return split;
+function checkedRows(page: HTMLElement) {
+  return Array.from(page.querySelectorAll<HTMLElement>(".sheet-row"));
 }
-// 纸张尺寸始终按毫米排版，手机端仅缩放预览视图，保证换行和打印时一致。
+// 对齐 CSS 毫米单位和预览缩放，避免多行高度四舍五入后累积误差。
+function dimensions(paper: HTMLElement, rows: HTMLElement[]) {
+  const ratio =
+    paper.getBoundingClientRect().width /
+    parseFloat(getComputedStyle(paper).width);
+  const height = (element: HTMLElement) =>
+    Math.round((element.getBoundingClientRect().height / ratio) * 64) / 64;
+  return {
+    heights: rows.map(height),
+    capacity: height(paper.querySelector<HTMLElement>(".sheet-columns")!) - 3,
+  };
+}
+
 export default function SheetPreview({
   book,
   sheet,
@@ -80,50 +87,55 @@ export default function SheetPreview({
   removed,
   remove,
   close,
+  pageCount,
+  setPageCount,
 }: Props) {
-  const paper = useRef<HTMLDivElement>(null),
-    stage = useRef<HTMLDivElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const [problem, report] = useState<Problem>("waiting");
-  const [scale, setScale] = useState(1),
-    [height, setHeight] = useState(0);
+  const [scale, setScale] = useState(1);
   const [printError, warn] = useState("");
   const [downloading, setDownloading] = useState(false);
+  const [layout, arrange] = useState<SheetPage[]>([]);
+  const [minimum, setMinimum] = useState(1);
   const meta = sheetMeta(book);
+  const items = sheet.items.filter((item) => !removed.includes(item.id));
+  // 修改选择后先用临时双栏渲染全部考点，再按实际高度确定页数。
+  const pages =
+    layout.at(-1)?.end === items.length
+      ? layout
+      : [{ start: 0, split: Math.ceil(items.length / 2), end: items.length }];
+  const papers = () =>
+    Array.from(stage.current!.querySelectorAll<HTMLElement>(".study-paper"));
   async function savePdf() {
-    if (problem !== "ready" || downloading || !paper.current) return;
+    if (problem !== "ready" || downloading) return;
     setDownloading(true);
     warn("");
     try {
-      await downloadSheet(paper.current, meta.title);
+      await downloadSheet(papers(), meta.title);
     } catch {
       warn("当前浏览器无法直接下载，请用打印另存为 PDF。");
     } finally {
       setDownloading(false);
     }
   }
-  const [split, divide] = useState(Math.ceil(sheet.items.length / 2));
-  const items = sheet.items.filter((item) => !removed.includes(item.id));
   useLayoutEffect(() => {
-    const page = paper.current!,
-      frame = stage.current!;
+    const frame = stage.current!;
     let active = true;
-    // 输出副本只含纸面。原生对话框和双栏工作台的 fixed / overflow 样式不会参与分页。
     const output = document.createElement("div");
     output.className = "sheet-output";
     output.setAttribute("aria-hidden", "true");
     document.body.append(output);
-    const fit = () => {
-      if (!active || !page.offsetWidth) return;
+    function measure() {
+      if (!active) return;
+      const all = papers(),
+        page = all[0];
+      if (!page?.offsetWidth) return;
       setScale(
         Math.min(1, Math.max(0.1, (frame.clientWidth - 24) / page.offsetWidth)),
       );
-    };
-    function measure() {
-      // 打印或后台标签隐藏预览时，零宽测量不能覆盖已排好的双栏副本。
-      if (!active || !page.offsetWidth) return;
-      fit();
       let issue: Problem = items.length ? "ready" : "empty";
-      for (const row of page.querySelectorAll<HTMLElement>(".sheet-row")) {
+      const rows = checkedRows(frame);
+      for (const row of rows) {
         row.removeAttribute("data-issue");
         // 长数学表达式独立适配栏宽，仍过宽时阻止静默裁切。
         for (const math of row.querySelectorAll<HTMLElement>(".katex")) {
@@ -155,29 +167,26 @@ export default function SheetPreview({
           row.dataset.issue = "超出栏宽";
         }
       }
-      const next = splitRows(
-        Array.from(page.querySelectorAll<HTMLElement>(".sheet-row")),
-      );
-      if (next !== split) {
-        divide(next);
-        return;
+
+      const { heights, capacity } = dimensions(page, rows);
+      if (items.length) {
+        const next = sheetLayout(heights, capacity, pageCount);
+        setMinimum(next.minimum);
+        if (next.oversized && issue === "ready") issue = "height";
+        if (JSON.stringify(next.pages) !== JSON.stringify(pages)) {
+          arrange(next.pages);
+          return;
+        }
       }
-      const paperHeight = page.offsetHeight;
-      setHeight(paperHeight);
-      if (issue === "ready" && paperHeight > (page.offsetWidth * 296) / 210 + 2)
-        issue = "height";
       report(issue);
-      // 使用已经完成 KaTeX 渲染与字体测量的 DOM，保留字形与公式缩放。移除全部操作控件。
-      const copy = page.cloneNode(true) as HTMLElement;
-      copy.querySelectorAll("button").forEach((el) => el.remove());
-      output.replaceChildren(copy);
+      // 从同一组纸张构建浏览器打印副本，隐藏按钮且保留公式缩放。
+      output.replaceChildren(...all.map((p) => p.cloneNode(true)));
+      output.querySelectorAll("button").forEach((el) => el.remove());
       document.body.classList.add("previewing-sheet");
     }
     report("waiting");
-    fit();
     const observer = new ResizeObserver(() => {
-      fit();
-      if (!output.firstChild && document.fonts.status === "loaded") measure();
+      if (active && document.fonts.status === "loaded") measure();
     });
     observer.observe(frame);
     void document.fonts.ready.then(measure);
@@ -189,40 +198,40 @@ export default function SheetPreview({
       output.remove();
       document.body.classList.remove("previewing-sheet");
     };
-  }, [sheet, small, removed, book.title, book.offset, split]);
-  // 仅在用户明确选择精简时，用独立纸面试排。从低优先级开始删减，高频项始终保留。
+  }, [sheet, small, removed, book.title, book.offset, pageCount, layout]);
+
+  // 精简始终由用户主动发起，采用独立纸张试排，保留所有高频项。
   function trimToPage() {
-    const page = paper.current!;
-    const trial = page.cloneNode(true) as HTMLElement;
+    const trial = papers()[0].cloneNode(true) as HTMLElement;
     trial.setAttribute("aria-hidden", "true");
     trial.classList.add("sheet-small");
     trial.style.cssText =
       "position:absolute;visibility:hidden;pointer-events:none;left:0;top:0";
-    page.parentElement!.append(trial);
+    const cols = trial.querySelectorAll<HTMLElement>(".sheet-col");
+    const rows = checkedRows(stage.current!).map(
+      (row) => row.cloneNode(true) as HTMLElement,
+    );
+    cols[0].replaceChildren(...rows);
+    cols[1].replaceChildren();
+    stage.current!.append(trial);
     const omitted: number[] = [];
     try {
-      const entries = Array.from(
-        trial.querySelectorAll<HTMLElement>(".sheet-row"),
-      );
-      const limit = (trial.offsetWidth * 296) / 210 + 2;
       const order = ["了解即可", "未标注", "重点掌握"];
       const candidates = items
         .map((item, i) => ({
           item,
-          row: entries[i],
+          row: rows[i],
           priority: order.indexOf(item.importance),
         }))
         .reverse()
         .filter((x) => x.priority >= 0)
         .sort((a, b) => a.priority - b.priority);
-      const columns = trial.querySelectorAll<HTMLElement>(".sheet-col");
       for (const { item, row } of candidates) {
-        const current = entries.filter((entry) => trial.contains(entry));
-        const cut = splitRows(current);
-        columns[0].replaceChildren(...current.slice(0, cut));
-        columns[1].replaceChildren(...current.slice(cut));
-        if (trial.offsetHeight <= limit || omitted.length >= items.length - 1)
-          break;
+        const current = checkedRows(trial);
+        if (current.length <= 1) break;
+        const { heights, capacity } = dimensions(trial, current);
+        const fit = sheetLayout(heights, capacity);
+        if (fit.minimum === 1 && !fit.oversized) break;
         const heading = row.querySelector("h3"),
           next = current[current.indexOf(row) + 1];
         if (heading && next && !next.querySelector("h3")) next.prepend(heading);
@@ -232,6 +241,7 @@ export default function SheetPreview({
     } finally {
       trial.remove();
     }
+    setPageCount(0);
     resize(true);
     if (omitted.length) remove([...removed, ...omitted]);
   }
@@ -245,20 +255,53 @@ export default function SheetPreview({
     }
   }
   return createPortal(
-    <Modal title="考前 A4 速查表" className="sheet-dialog" close={close}>
+    <Modal
+      title="考前 A4 速查表"
+      className="sheet-dialog"
+      close={() => {
+        if (!downloading) close();
+      }}
+    >
       <div className="sheet-controls">
+        <label className="sheet-count">
+          页数
+          <select
+            disabled={downloading || !items.length}
+            value={
+              pageCount
+                ? Math.min(items.length, Math.max(minimum, pageCount))
+                : 0
+            }
+            onChange={(e) => setPageCount(Number(e.target.value))}
+          >
+            <option value={0}>自动分页</option>
+            {items.map((item, i) => (
+              <option key={item.id} value={i + 1} disabled={i + 1 < minimum}>
+                {i + 1} 页{i + 1 < minimum ? "（放不下）" : ""}
+              </option>
+            ))}
+          </select>
+        </label>
         <div className="sheet-options" role="group" aria-label="打印字号">
           <span>字号</span>
-          <button aria-pressed={small} onClick={() => resize(true)}>
+          <button
+            disabled={downloading}
+            aria-pressed={small}
+            onClick={() => resize(true)}
+          >
             小
           </button>
-          <button aria-pressed={!small} onClick={() => resize(false)}>
+          <button
+            disabled={downloading}
+            aria-pressed={!small}
+            onClick={() => resize(false)}
+          >
             中
           </button>
         </div>
         <button
           className="try"
-          disabled={!removed.length}
+          disabled={downloading || !removed.length}
           onClick={() => remove(removed.slice(0, -1))}
         >
           <Undo2 />
@@ -266,7 +309,7 @@ export default function SheetPreview({
         </button>
         <button
           className="try"
-          disabled={!removed.length}
+          disabled={downloading || !removed.length}
           onClick={() => remove([])}
         >
           <RotateCcw />
@@ -274,7 +317,7 @@ export default function SheetPreview({
         </button>
         <button
           className="try print-action"
-          disabled={problem !== "ready"}
+          disabled={downloading || problem !== "ready"}
           onClick={print}
         >
           <Printer />
@@ -291,7 +334,9 @@ export default function SheetPreview({
       </div>
       <div className="sheet-info" role="status">
         <span className={problem === "ready" ? "" : "sheet-warning"}>
-          {messages[problem]}
+          {problem === "ready"
+            ? "A4 · 共 " + pages.length + " 页"
+            : messages[problem]}
         </span>
         <span>
           已选 {items.length} / {sheet.items.length} 项
@@ -303,14 +348,16 @@ export default function SheetPreview({
               ? sheet.restored + " 项沿用考点原文"
               : "AI 整理"}
         </span>
-        <span>点 × 删减，原复习地图不变</span>
-        {problem === "height" &&
+
+        <span>按左栏、右栏顺序阅读，点 × 可移除</span>
+        {minimum > 1 &&
           items.length > 1 &&
           items.some((it) => it.importance !== "高频核心") && (
             <button
               className="try"
+              disabled={downloading}
               onClick={trimToPage}
-              title="切换小号字，从低优先级起删减，可全部恢复"
+              title="使用小号字，按优先级删减，保留高频项"
             >
               精简至一页，保留高频
             </button>
@@ -318,51 +365,56 @@ export default function SheetPreview({
         {printError && <span className="sheet-warning">{printError}</span>}
       </div>
       <div className="sheet-stage" ref={stage}>
-        <div
-          className="sheet-frame"
-          style={{
-            width: "calc(210mm * " + scale + ")",
-            height: height ? height * scale : "auto",
-          }}
-        >
+        {pages.map(({ start, split, end }, pageIndex) => (
           <div
+            className="sheet-frame"
+            key={pageIndex}
             style={{
-              transform: "scale(" + scale + ")",
-              transformOrigin: "top left",
-              width: "210mm",
+              width: "calc(210mm * " + scale + ")",
+              height: "calc(296mm * " + scale + ")",
             }}
           >
             <div
-              className={
-                "study-paper" +
-                (small ? " sheet-small" : "") +
-                (items.length > 16 ? " sheet-dense" : "")
-              }
-              ref={paper}
+              style={{
+                transform: "scale(" + scale + ")",
+                transformOrigin: "top left",
+                width: "210mm",
+              }}
             >
-              <div className="sheet-heading">
-                <div>
-                  <span>
-                    <b>UniStudy</b> AI　│　期末复习
-                  </span>
-                  <h1>
-                    {meta.subject} <em>考前速查表</em>
-                  </h1>
+              <div
+                className={
+                  "study-paper" +
+                  (small ? " sheet-small" : "") +
+                  (items.length > 16 ? " sheet-dense" : "")
+                }
+              >
+                <div className="sheet-heading">
+                  <div>
+                    <span>
+                      <b>UniStudy</b> AI　│　期末复习
+                    </span>
+                    <h1>
+                      {meta.subject} <em>考前速查表</em>
+                    </h1>
+                  </div>
+                  <strong>
+                    {meta.title}
+                    <small>
+                      标注为教材印刷页码　 /　 PDF 页码 = 印刷页码{" "}
+                      {book.offset < 0 ? "−" : "+"} {Math.abs(book.offset)}
+                    </small>
+                  </strong>
                 </div>
-                <strong>
-                  {meta.title}
-                  <small>
-                    标注为教材印刷页码　 /　 PDF 页码 = 印刷页码{" "}
-                    {book.offset < 0 ? "−" : "+"} {Math.abs(book.offset)}
-                  </small>
-                </strong>
-              </div>
-              <div className="sheet-columns">
-                {[0, 1].map((col) => (
-                  <div className="sheet-col" key={col}>
-                    {items.map(
-                      (item, i) =>
-                        (i < split ? 0 : 1) === col && (
+
+                <div className="sheet-columns">
+                  {[
+                    [start, split],
+                    [split, end],
+                  ].map(([from, to], col) => (
+                    <div className="sheet-col" key={col}>
+                      {items.slice(from, to).map((item, localIndex) => {
+                        const i = from + localIndex;
+                        return (
                           <div
                             className="sheet-row"
                             key={item.id}
@@ -373,12 +425,14 @@ export default function SheetPreview({
                               )
                             }
                           >
-                            {items[i - 1]?.chapter !== item.chapter && (
-                              <h3>{chapterLabel(item.chapter)}</h3>
-                            )}
+                            {items[i - 1]?.chapter !== item.chapter &&
+                              topicLabel(item.title) !== item.chapter && (
+                                <h3>{chapterLabel(item.chapter)}</h3>
+                              )}
                             <div className="sheet-topic">
                               <div className="sheet-name">
-                                <MathText text={item.title} />
+                                <span className="sheet-index">{i + 1}.</span>{" "}
+                                <MathText text={topicLabel(item.title)} />
                               </div>
                               {item.importance === "高频核心" && <b>高频</b>}
                               {item.pdf_page && (
@@ -390,6 +444,7 @@ export default function SheetPreview({
                                 type="button"
                                 title={"移除 " + item.title}
                                 aria-label={"移除 " + item.title}
+                                disabled={downloading}
                                 onClick={() => remove([...removed, item.id])}
                               >
                                 <X />
@@ -397,41 +452,46 @@ export default function SheetPreview({
                             </div>
                             <Markdown text={item.content} />
                           </div>
-                        ),
-                    )}
-                  </div>
-                ))}
-              </div>
-              <div className="sheet-bottom">
-                {meta.physics ? (
-                  <>
-                    <b>常用量</b>
-                    {[
-                      "$g\\approx 9.80\\,\\mathrm{m/s^2}$",
-                      "$c\\approx 3.00\\times10^8\\,\\mathrm{m/s}$",
-                      "$R\\approx8.31\\,\\mathrm{J/(mol\\cdot K)}$",
-                      "$k\\approx1.38\\times10^{-23}\\,\\mathrm{J/K}$",
-                    ].map((text) => (
-                      <MathText key={text} text={text} />
-                    ))}
-                  </>
-                ) : (
-                  <>
-                    <span>UniStudy AI</span>
-                    <span>
-                      {items.length} 项考点　·　
-                      {
-                        items.filter((it) => it.importance === "高频核心")
-                          .length
-                      }{" "}
-                      项高频
-                    </span>
-                  </>
-                )}
+                        );
+                      })}
+                    </div>
+                  ))}
+                </div>
+                <div className="sheet-bottom">
+                  {meta.physics ? (
+                    <>
+                      <b>常用量</b>
+                      {[
+                        "$g\\approx 9.80\\,\\mathrm{m/s^2}$",
+                        "$c\\approx 3.00\\times10^8\\,\\mathrm{m/s}$",
+                        "$R\\approx8.31\\,\\mathrm{J/(mol\\cdot K)}$",
+                        "$k\\approx1.38\\times10^{-23}\\,\\mathrm{J/K}$",
+                      ].map((text) => (
+                        <MathText key={text} text={text} />
+                      ))}
+                    </>
+                  ) : (
+                    <>
+                      <span>UniStudy AI</span>
+                      <span>
+                        {items.length} 项考点　·　
+                        {
+                          items.filter((it) => it.importance === "高频核心")
+                            .length
+                        }{" "}
+                        项高频
+                      </span>
+                    </>
+                  )}
+
+                  <span className="sheet-folio">
+                    第 {pageIndex + 1} / {pages.length} 页
+                  </span>
+                </div>
               </div>
             </div>
           </div>
-        </div>
+        ))}
       </div>
     </Modal>,
     document.body,

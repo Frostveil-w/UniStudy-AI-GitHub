@@ -219,6 +219,10 @@ export default function Workspace({
         current.id === book.id &&
         (book.saved || book.id === "sample")
       ) {
+        if (current.title && current.title !== book.title && phone)
+          setBook((b) =>
+            b.id === current.id ? { ...b, title: current.title! } : b,
+          );
         const old = observed.current;
         // 仅在远端进度确有变化时跳转，避免轮询打断本地滚动。
         if (
@@ -454,7 +458,14 @@ export default function Workspace({
       )}
       {dialog === "books" && (
         <Modal title="教材管理" close={close}>
-          <Bookshelf phone={phone} current={book} load={load} />
+          <Bookshelf
+            phone={phone}
+            current={book}
+            load={load}
+            renamed={(id, title) =>
+              setBook((b) => (b.id === id ? { ...b, title } : b))
+            }
+          />
           {!book.saved && (
             <p>
               正在阅读《{book.title}》 · {book.count} 页 · 偏移 {book.offset}

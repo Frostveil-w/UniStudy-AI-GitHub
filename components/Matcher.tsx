@@ -56,7 +56,18 @@ export default function Matcher({
   });
   const [busy, wait] = useState(false),
     [error, warn] = useState(""),
-    [file, choose] = useState<File>();
+    [file, setFile] = useState<File>(),
+    [customTitle, setCustomTitle] = useState<string>();
+  function choose(next?: File) {
+    setFile(next);
+    setCustomTitle(undefined);
+  }
+  const suggestedTitle = (
+    selected?.title ||
+    candidate?.title ||
+    file?.name.replace(/\.pdf$/i, "") ||
+    "未命名教材"
+  ).slice(0, 300);
   const [printed, p] = useState("1"),
     [physical, f] = useState("1");
   const picker = useRef<HTMLInputElement>(null);
@@ -120,11 +131,10 @@ export default function Matcher({
         if (file.size > pdfBytes)
           throw Error("教材超过 " + pdfMB + " MB，请按章拆分文件");
         const query = new URLSearchParams({ printed, physical });
-        const title =
-          selected?.title ||
-          candidate?.title ||
-          file.name.replace(/\.pdf$/i, "") ||
-          "未命名教材";
+        const title = (customTitle ?? suggestedTitle).trim();
+        if (!title) throw Error("请填写教材名称");
+        // 默认重传保留已保存书名，用户明确编辑时才替换。
+        if (!phone && customTitle !== undefined) query.set("customTitle", "1");
         const book = await request<Book>(
           "index?" + query,
           file.slice(0, file.size, "application/pdf"),
@@ -295,7 +305,10 @@ export default function Matcher({
                       <button
                         type="button"
                         className="try"
-                        onClick={() => select(undefined)}
+                        onClick={() => {
+                          select(undefined);
+                          setCustomTitle(undefined);
+                        }}
                       >
                         取消选择
                       </button>
@@ -334,6 +347,20 @@ export default function Matcher({
                 <small>仅上传有权使用的教材，最大 {pdfMB} MB</small>
                 <small>扫描页在 Windows 本机识别，识别文字加密缓存</small>
               </button>
+              {file && !phone && (
+                <label>
+                  教材名称
+                  <input
+                    required
+                    maxLength={300}
+                    value={customTitle ?? suggestedTitle}
+                    placeholder="在书架中显示的名称"
+                    disabled={busy}
+                    onChange={(e) => setCustomTitle(e.target.value)}
+                  />
+                  <small>可自行修改，不会改变原 PDF 文件名。</small>
+                </label>
+              )}
               <h3 className="mt-5">校准页码</h3>
               <p>选同一页，填写书上印的页码与它在 PDF 中的位置。</p>
               <div className="flex gap-4">

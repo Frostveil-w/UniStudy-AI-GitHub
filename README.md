@@ -2,7 +2,7 @@
 
 面向大学课程的本地学习工作台，支持 PDF 阅读、教材定位、拍照答疑、公式解释、多文件资料整理、错题复习、Anki 导出和考前速查表。支持云端模型和 Ollama 本地模型，无需 API 密钥即可体验示例教材。
 
-[快速开始](#运行与课堂演示) · [手机连接](#在手机上使用局域网版) · [模型配置](#接入智谱-glm-或其他-api) · [测试与构建](#检查与生产运行)
+[v0.3.0 更新公告](./RELEASE-v0.3.0.md) · [快速开始](#运行与课堂演示) · [手机连接](#在手机上使用局域网版) · [模型配置](#接入智谱-glm-或其他-api) · [测试与构建](#检查与生产运行)
 
 ## 项目目录
 
@@ -30,7 +30,7 @@ unistudy-ai/
 │  ├─ Bookshelf.tsx                                切换、移除和校准保存
 │  ├─ Workspace.tsx、Reader.tsx、OffsetControl.tsx   分栏、阅读、缩放与页码
 │  ├─ Matcher.tsx、BookSearch.tsx                    教材管理、核对和下载
-│  ├─ SheetPreview.tsx                             速查表双栏排版、删减和打印
+│  ├─ SheetPreview.tsx、sheet-pdf.ts               多页速查表预览、打印与 PDF 导出
 │  ├─ Chat.tsx、Markdown.tsx、Exam.tsx               拍照搜题、复习地图与公式
 │  ├─ MistakeBook.tsx、AnswerDetails.tsx           错题自测、共享的页码徽章和公式补充
 │  ├─ ApiSettings.tsx、SearchSettings.tsx            网页配置入口
@@ -38,7 +38,8 @@ unistudy-ai/
 ├─ lib/
 │  ├─ lan-gateway.ts、lan-certificate.ts、lan-state.ts  HTTPS、证书与连接状态
 │  ├─ mistakes.ts、anki.ts                         错题持久化与 Anki 导出
-│  ├─ library.ts                                    本机书架、文件去重与恢复
+│  ├─ library.ts                                    本机书架、教材改名、文件去重与恢复
+│  ├─ chapters.ts、sheet-layout.ts                  章名识别、考点编号与 A4 双栏分页
 │  ├─ catalog.ts、catalog-search.ts、profile.ts       书目排序、查询和加密配置
 │  ├─ ai.ts、prompts.ts、providers.ts、session.ts     模型适配、提示词与会话
 │  ├─ books.ts、search.ts、download.ts                搜索、候选筛选与下载
@@ -105,9 +106,9 @@ npm run dev
 
 1. 在 **期末划重点** 留空提纲，力学与热学教材可直接选 **一键生成力学与热学 A4 速查表**。本机逐项核对 24 个通用考点，匹配后附公式与适用条件。页码由当前教材的正文决定，公式来自本地复习卡片，考点范围以老师要求为准。其他教材有可用章节时，可按前 24 个章节标题生成。
 2. 有老师的提纲时，粘贴或上传后选 **按提纲一键生成 A4 速查表**。仍可先生成复习地图再点 **生成考前 A4 速查表**。在线匹配会向已配置的模型分批发送教材和提纲，整理时再发送考点与摘要，可能产生费用。未通过正文校验的模型引用不会直接采用，系统会独立在本地重新检索。离线模式核对同页关键词、别名与小标题，未找到依据时保留空页码。
-3. 在预览中选小号或中号字，点条目旁的 × 移除考点，可撤销最后一次删减或全部恢复。关闭再打开会保留本次调整，重新生成或重新打开教材会重置。操作不影响复习地图和已复习勾选。
-4. 超出一页时可选 **精简至一页，保留高频**。它会换用小号字，按了解即可、未标注、重点掌握的顺序从后往前删减，保留高频核心。如果高频项本身仍然过多，或有无法排下的长公式，请手动删减后再打印。
-5. 排版就绪后点 **下载 PDF**，在浏览器本地生成约 300 dpi 的单页图像 PDF。如需选中文字，请点 **打印 / 另存为 PDF**，在系统打印窗口选择打印机或另存为 PDF。建议使用 A4 纵向、100% 缩放，关闭浏览器额外的页眉页脚，确认页数为 1。手机浏览器未提供打印功能时请改用电脑。
+3. 预览默认使用中号字和 **自动分页**。可选小号字，也可以在 **页数** 中选择更多页。无法容纳所有条目的页数会标为“放不下”。每页先读左栏，再读右栏。考点序号跨页连续，教材章号和引用页码保留原值。
+4. 点条目旁的 × 可移除考点，也可以撤销或全部恢复。需要压缩时可选 **精简至一页，保留高频**，它会换用小号字并按优先级删减。高频项过多时仍会分页。单条考点或公式过长时，请根据界面提示调整。关闭再打开预览会保留本次调整，重新生成或重新打开教材会重置。这些操作不影响复习地图和勾选进度。
+5. 点 **下载 PDF**，浏览器会将全部页面生成一份约 300 dpi 的图像 PDF。如需选中文字，可用 **打印 / 另存为 PDF**。建议选 A4 纵向、100% 缩放，关闭浏览器额外的页眉页脚，并核对打印预览和应用内的页数是否一致。手机浏览器未提供打印功能时请改用电脑。
 
 ## 错题本和 Anki 卡片
 
@@ -119,6 +120,8 @@ npm run dev
 每本教材的数据文件位于 `.data/mistakes/<bookId>.json`，示例教材编号为 sample。项目在电脑上按教材编号存储明文学习记录，登录局域网的设备也能查看、修改和删除这些记录。请保管好本机项目、配对密码和导出的 CSV。移除教材不会自动删除错题文件，重新上传导致教材编号改变时不会自动关联旧记录。迁移时同时保留书架和错题目录。
 
 ## 本机书架
+
+电脑端导入 PDF 时可以填写 **教材名称**。已有教材可点击顶部书名，选择书名旁的铅笔图标，输入新名称后点 **保存**。改名不会重命名原文件，也不会重置阅读位置或页码偏移量。重复上传同一份文件默认沿用已保存的名称。
 
 点击 **上传教材 → 加载教材**，工作台会把 PDF 副本和页码偏移保存到当前项目的 `.data/library/`，没有自动过期时间。每本书的偏移单独保存，手动调整和点击 OCR 建议均会即时生效。再次上传内容相同的文件会复用已有条目，默认沿用原校准值。刷新网页或重启应用时会自动恢复最近选择的教材。每本书的 PDF 物理页保存在电脑书架，浏览器本地记录用于兼容旧版。
 
@@ -187,8 +190,8 @@ ARCHIVE_SEARCH=true
 | /api/match-book | school、major、course，可加 teacher、feature、direct、rejected | title、author、publisher、edition、isbn、reason 和封面、来源、演示标记 |
 | /api/search-pdf | title，可加 author、isbn、edition | candidates 仅包含可下载候选，records 为书目，portals 为站外入口，warnings 为独立来源错误 |
 | /api/download-pdf 或 /api/books/download | 上一步返回的 id，十分钟内有效 | 本地 url、索引 id、count、offset、sections、empty |
-| /api/index | 原始 application/pdf 请求体和查询参数 physical、printed，也兼容表单 pdf、physical、printed | 索引 id、count、offset、sections、empty、textPages、scan，网页通过 X-Study-Title 发送 URI 编码的标题以加入本机书架，未传时仅生成临时索引 |
-| /api/library | action 取 restore、list、select、page、offset、rescan 或 remove，后五项传 id，保存阅读位置或偏移时另传 page 或 offset | items 书架清单，恢复、打开和重新识别时另返回 book |
+| /api/index | 原始 application/pdf 请求体和查询参数 physical、printed，也兼容表单 pdf、physical、printed | 索引 id、count、offset、sections、empty、textPages、scan，网页通过 X-Study-Title 发送 URI 编码的标题以加入本机书架，电脑端显式指定新名称时加 customTitle=1，未传标题时仅生成临时索引 |
+| /api/library | action 取 restore、list、select、page、offset、rename、rescan 或 remove。除 restore、list 外均传 id。保存阅读位置或偏移时另传 page 或 offset，电脑端改名时另传 title | items 书架清单，恢复、打开和重新识别时另返回 book |
 | GET /api/preview/[id]/[page] | 书架 UUID 或 sample，PDF 物理页码 | 单页 JPEG，局域网需登录 |
 | GET /api/library/[id] | 本机书架条目的 UUID，支持单段 Range | PDF 文件流或指定字节段 |
 | /api/index-status | 教材 ID，JSON 对象 `{"book":"上传返回的 id"}` | textPages、empty、scan（含识别进度及建议偏移） |

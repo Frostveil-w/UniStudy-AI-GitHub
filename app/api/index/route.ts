@@ -62,6 +62,7 @@ export async function POST(req: Request) {
         physical - printed,
         physical !== 1 || printed !== 1,
         physical,
+        !req.headers.has("x-study-peer") && params.get("customTitle") === "1",
       );
     }
     const data = await extract(bytes, physical - printed, true);

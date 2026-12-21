@@ -2157,6 +2157,24 @@ dialog:has(.origin-row) .actions {
 .shelf-confirm {
   padding: 0 8px 8px;
 }
+.shelf-rename {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px 9px;
+}
+.modal .shelf-rename input {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+}
+.shelf-rename button {
+  flex: none;
+  font-size: 13px;
+}
+.shelf-rename .primary {
+  padding: 6px 12px;
+}
 .shelf-row .icon:hover {
   background: #ffefeb;
   color: #ae2c18;
@@ -2661,6 +2679,36 @@ dialog:has(.origin-row) .actions {
 .sheet-info .sheet-warning {
   color: #ad4a12;
 }
+.sheet-frame + .sheet-frame {
+  margin-top: 18px;
+}
+.sheet-controls .sheet-count {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sheet-controls .sheet-count select {
+  width: 104px;
+  height: 34px;
+  font-size: 13px;
+  padding: 0 7px;
+  margin: 0;
+  color: #583ec6;
+  background: #f2f3f8;
+  border-radius: 8px;
+}
+.sheet-index,
+.topic-index {
+  color: #583ec6;
+  font-variant-numeric: tabular-nums;
+}
+.sheet-folio {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
 .sheet-stage {
   overflow: auto;
   overscroll-behavior: contain;
@@ -2693,7 +2741,7 @@ dialog:has(.origin-row) .actions {
 .study-paper {
   box-sizing: border-box;
   width: 210mm;
-  min-height: 296mm;
+  height: 296mm;
   padding: 5mm 8.5mm 6mm;
   background: white;
   color: #16233e;
@@ -2708,14 +2756,19 @@ dialog:has(.origin-row) .actions {
   --rule: #d8dfea;
 }
 .study-paper.sheet-dense {
-  font-size: 8pt;
-  line-height: 1.18;
+  font-size: 9.4pt;
+  line-height: 1.27;
 }
 .study-paper.sheet-small {
   font-size: 8.5pt;
 }
 .study-paper.sheet-small.sheet-dense {
   font-size: 7.3pt;
+  line-height: 1.18;
+}
+.sheet-heading,
+.sheet-bottom {
+  flex: none;
 }
 .sheet-heading {
   justify-content: space-between;
@@ -2761,6 +2814,9 @@ dialog:has(.origin-row) .actions {
   margin: 3mm 0 1mm;
 }
 .sheet-columns {
+  flex: 1 1 0;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   column-gap: 7.5mm;
@@ -2775,16 +2831,15 @@ dialog:has(.origin-row) .actions {
   left: 50%;
   border-left: 0.55pt solid var(--rule);
 }
-.sheet-dense .sheet-columns {
-  flex: 1 0 auto;
-}
 .sheet-col {
   display: flex;
   flex-direction: column;
-  justify-content: space-between;
+  min-height: 0;
+  justify-content: flex-start;
   min-width: 0;
 }
 .sheet-row {
+  flex: none;
   width: 100%;
   break-inside: avoid;
   padding-bottom: 0.75em;
@@ -2814,6 +2869,8 @@ dialog:has(.origin-row) .actions {
     700 9pt/1.8 "Segoe UI",
     sans-serif;
   min-width: 24pt;
+  white-space: nowrap;
+  padding: 0 1.5mm;
   text-align: center;
   background: var(--tone);
   color: white;
@@ -3007,7 +3064,12 @@ dialog:has(.origin-row) .actions {
     margin: 0;
     padding: 0;
   }
+  .sheet-output .study-paper + .study-paper {
+    break-before: page;
+    page-break-before: always;
+  }
   .sheet-output .study-paper {
+    break-inside: avoid;
     margin: 0;
     box-shadow: none;
     print-color-adjust: exact;

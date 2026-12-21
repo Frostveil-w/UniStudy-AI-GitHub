@@ -188,6 +188,14 @@ function describe(row: ShelfItem, index: Index): Book {
     ...progress(index),
   };
 }
+// 仅更新书架展示名称，不改 PDF 文件、索引键、页码和错题关联。
+export const ShelfTitle = z
+  .string()
+  .trim()
+  .min(1)
+  .max(300)
+  .regex(/^[^\u0000-\u001f\u007f]+$/);
+
 // 用文件内容去重。默认重新上传沿用已有偏移，显式校准时允许覆盖。
 export function storeUpload(
   bytes: Uint8Array,
@@ -195,6 +203,7 @@ export function storeUpload(
   offset: number,
   explicit: boolean,
   physical = 1,
+  useCustomTitle = false,
 ) {
   return serial(async () => {
     const digest = createHash("sha256").update(bytes).digest("hex");
@@ -221,7 +230,9 @@ export function storeUpload(
         id,
         digest,
         page: old?.page,
-        title: old?.title || title.trim().slice(0, 300) || "未命名教材",
+        title: useCustomTitle
+          ? ShelfTitle.parse(title)
+          : old?.title || title.trim().slice(0, 300) || "未命名教材",
         offset: selected,
         count: index.rows.length,
       });
@@ -258,6 +269,11 @@ export const LibraryCommand = z.discriminatedUnion("action", [
       .min(-7999)
       .max(pdfPages - 1),
   }),
+  z.strictObject({
+    action: z.literal("rename"),
+    id: z.uuid(),
+    title: ShelfTitle,
+  }),
   z.strictObject({ action: z.literal("rescan"), id: z.uuid() }),
   z.strictObject({ action: z.literal("remove"), id: z.uuid() }),
 ]);
@@ -290,6 +306,12 @@ export function library(
         await save(data);
       }
       return { items: [] };
+    }
+    if (cmd.action === "rename") {
+      const row = find(data, cmd.id);
+      row.title = cmd.title;
+      await save(data);
+      return { items: items(data) };
     }
     if (cmd.action === "rescan") {
       const row = find(data, cmd.id);
@@ -356,6 +378,6 @@ export async function currentReading() {
   const data = await read();
   const row = data.books.find((x) => x.id === data.active);
   return row
-    ? { id: row.id, page: row.page, offset: row.offset }
+    ? { id: row.id, page: row.page, offset: row.offset, title: row.title }
     : { id: "sample", ...room()?.sample };
 }

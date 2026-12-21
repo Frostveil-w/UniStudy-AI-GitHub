@@ -1,3 +1,4 @@
+import { chapterSections } from "./chapters";
 import {
   createHash,
   createDecipheriv,
@@ -54,7 +55,11 @@ async function saveCache(key: Buffer, pages: PageText[]) {
   }
 }
 // 保留扫描教材自带的 PDF 书签。仅解析 PDF 内部目标，不打开 URL。
-async function outlines(doc: PDFDocumentProxy, index: Index) {
+async function outlines(
+  doc: PDFDocumentProxy,
+  index: Index,
+  headers: Index["sections"],
+) {
   const titles = new Map<number, string>();
   const walk = async (
     items: Awaited<ReturnType<PDFDocumentProxy["getOutline"]>>,
@@ -73,7 +78,7 @@ async function outlines(doc: PDFDocumentProxy, index: Index) {
             (typeof dest[0] === "number"
               ? dest[0]
               : await doc.getPageIndex(dest[0])) + 1;
-          if (n >= 1 && n <= doc.numPages)
+          if (n >= 1 && n <= doc.numPages && !titles.has(n))
             titles.set(n, item.title.trim().slice(0, 90));
         }
       } catch {
@@ -82,11 +87,15 @@ async function outlines(doc: PDFDocumentProxy, index: Index) {
       if (item.items?.length) await walk(item.items, depth + 1);
     }
   };
-  await walk(await doc.getOutline(), 0);
-  if (!titles.size) return;
-  index.sections = [...titles]
-    .sort(([a], [b]) => a - b)
-    .map(([page, name]) => ({ name, page }));
+  await walk(await doc.getOutline().catch(() => []), 0);
+  const bookmarks = [...titles].map(([page, name]) => ({ name, page }));
+  const sections = headers.length
+    ? chapterSections(bookmarks, headers, index.sections)
+    : bookmarks.sort((a, b) => a.page - b.page);
+  if (!sections.length || sections === index.sections) return;
+  index.sections = sections;
+  titles.clear();
+  for (const s of sections) titles.set(s.page, s.name);
   let title = "";
   for (const row of index.rows) {
     title = titles.get(row.pageNumber) ?? title;
@@ -200,13 +209,15 @@ export async function prepareScan(
   key: Buffer | undefined,
   add: (n: number, text: string) => void,
   forceOCR = false,
+  headers: Index["sections"] = [],
 ) {
   const numbers = index.rows
     .filter((r) => r.text.replace(/[^\p{L}]/gu, "").length < 8)
     .map((r) => r.pageNumber);
-  if (!numbers.length || numbers.length < Math.min(3, doc.numPages * 0.2))
-    return;
-  await outlines(doc, index).catch(() => {});
+  const needsScan =
+    numbers.length > 0 && numbers.length >= Math.min(3, doc.numPages * 0.2);
+  if (key || needsScan) await outlines(doc, index, headers).catch(() => {});
+  if (!needsScan) return;
   const status: ScanStatus = {
     phase: "running",
     done: 0,

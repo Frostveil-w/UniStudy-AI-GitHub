@@ -114,7 +114,23 @@ test("独立书架支持去重、切书、校准、索引重建、分段读取�
     (await command({ action: "page", id: a.id, page: a.count + 1 })).status,
     400,
   );
-  assert.deepEqual(await currentReading(), { id: a.id, page: 144, offset: 16 });
+  const rename = { action: "rename", id: a.id, title: "  新书名  " };
+  assert.equal((await command({ ...rename, title: "  " })).status, 400);
+  assert.equal(
+    (await command({ ...rename, title: "x".repeat(301) })).status,
+    400,
+  );
+  assert.equal(
+    (await command(rename, { "x-study-peer": "phone" })).status,
+    403,
+  );
+  assert.equal((await command(rename)).status, 200);
+  assert.deepEqual(await currentReading(), {
+    id: a.id,
+    page: 144,
+    offset: 16,
+    title: "新书名",
+  });
   assert.equal(
     (await (await command({ action: "restore" })).json()).book.page,
     144,
@@ -125,6 +141,7 @@ test("独立书架支持去重、切书、校准、索引重建、分段读取�
   assert.equal(hot.rows[143].page_number, 128);
   const again = await add(new Uint8Array(source));
   assert.equal(again.id, a.id);
+  assert.equal(again.title, "新书名");
   assert.equal(again.offset, 16);
   assert.equal((await add(new Uint8Array(source), 5)).offset, 4);
   assert.equal((await getBook(a.id)).rows[143].page_number, 140);
@@ -150,6 +167,7 @@ test("独立书架支持去重、切书、校准、索引重建、分段读取�
   forget(a.id);
   const reopen = await (await command({ action: "select", id: a.id })).json();
   assert.equal(reopen.book.offset, 16);
+  assert.equal(reopen.book.title, "新书名");
   assert.equal(reopen.book.textPages, a.textPages);
   assert.equal(reopen.book.id, a.id);
   const response = await range(a.id, "bytes=0-4");

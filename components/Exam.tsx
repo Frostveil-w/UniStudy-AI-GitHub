@@ -18,6 +18,7 @@ import type { CheatSheet } from "@/lib/outline";
 import { physicsCards } from "@/lib/physics";
 import { mechanicsAndHeat, bookTopics } from "@/lib/review-plan";
 import { FilePicker, MaterialsPanel, useMaterials } from "./Materials";
+import { topicLabel } from "@/lib/sheet-layout";
 import SheetPreview from "./SheetPreview";
 // 始终挂载此面板，切回问答时保留提纲、结果和勾选进度。
 export default function Exam({
@@ -46,6 +47,7 @@ export default function Exam({
     [generating, setGenerating] = useState(false);
   const [sheetError, report] = useState("");
   const [removed, remove] = useState<number[]>([]);
+  const [pageCount, setPageCount] = useState(0);
   const [small, resize] = useState(false);
   const physics = mechanicsAndHeat(book);
   const suggested = physics
@@ -69,8 +71,10 @@ export default function Exam({
         { "Content-Type": "application/json" },
       );
       saveSheet(data);
+      setPageCount(0);
       remove([]);
-      resize(data.items.length > 24);
+      // 默认按中号字分页，不因条目多而强制压缩阅读字号。
+      resize(false);
       open(true);
     } catch (e) {
       report((e as Error).message);
@@ -282,6 +286,8 @@ export default function Exam({
               <SheetPreview
                 book={book}
                 sheet={sheet}
+                pageCount={pageCount}
+                setPageCount={setPageCount}
                 small={small}
                 resize={resize}
                 removed={removed}
@@ -356,7 +362,10 @@ export default function Exam({
                     }}
                   >
                     <div className="topic-heading">
-                      <strong>{t.topic_name}</strong>
+                      <strong>
+                        <span className="topic-index">{i + 1}.</span>{" "}
+                        {topicLabel(t.topic_name)}
+                      </strong>
                       {t.importance !== "未标注" && (
                         <small>{t.importance}</small>
                       )}

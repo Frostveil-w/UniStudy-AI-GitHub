@@ -1,3 +1,4 @@
+import { pageHeading } from "./chapters";
 import { prepareScan, scanKey } from "./scan";
 import type { ScanStatus } from "./schema";
 import { pdfPages } from "./limits";
@@ -57,6 +58,7 @@ export async function extract(
   });
   const rows: Row[] = [],
     sections: Index["sections"] = [],
+    headers: Index["sections"] = [],
     df = new Map<string, number>();
   let chapter = "",
     size = 0;
@@ -67,6 +69,10 @@ export async function extract(
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
+      if (key) {
+        const name = pageHeading(content.items);
+        if (name) headers.push({ name, page: n });
+      }
       const raw = content.items
         .map((i) => ("str" in i ? i.str + (i.hasEOL ? "\n" : "") : ""))
         .join("")
@@ -120,6 +126,7 @@ export async function extract(
           for (const t of terms(text)) df.set(t, (df.get(t) ?? 0) + 1);
         },
         forceOCR,
+        headers,
       );
       // 临时资料等本机 OCR 结束再返回，避免拿到仍为空的文本页。
       if (run && textbook === "material") await run();
