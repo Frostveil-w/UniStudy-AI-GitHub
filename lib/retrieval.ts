@@ -1,4 +1,4 @@
-import { pageHeading } from "./chapters";
+import { pageHeading, isContentsEntry, isContentsPage } from "./chapters";
 import { prepareScan, scanKey } from "./scan";
 import type { ScanStatus } from "./schema";
 import { pdfPages } from "./limits";
@@ -69,10 +69,6 @@ export async function extract(
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
-      if (key) {
-        const name = pageHeading(content.items);
-        if (name) headers.push({ name, page: n });
-      }
       const raw = content.items
         .map((i) => ("str" in i ? i.str + (i.hasEOL ? "\n" : "") : ""))
         .join("")
@@ -81,12 +77,23 @@ export async function extract(
       const text = textbook === "material" ? raw : raw.slice(0, 10000);
       size += text.length;
       if (size > 3500000) throw new Failure("文字量过大，请按章节拆分后上传");
-      const title = text
-        .slice(0, 500)
-        .match(
-          /第[一二三四五六七八九十百零\d]+[章节][^\n·。]{1,34}|Chapter\s+\d+[^\n]{0,35}/i,
-        )?.[0]
-        .trim();
+      // 在截取标题前先看完整行，长目录项不能因截断页码而被当作章名。
+      const contents = isContentsPage(text);
+      if (key && !contents) {
+        const name = pageHeading(content.items);
+        if (name) headers.push({ name, page: n });
+      }
+      const title = contents
+        ? undefined
+        : text
+            .split("\n")
+            .filter((l) => !isContentsEntry(l))
+            .join("\n")
+            .slice(0, 500)
+            .match(
+              /第[一二三四五六七八九十百零\d]+[章节][^\n·。]{1,34}|Chapter\s+\d+[^\n]{0,35}/i,
+            )?.[0]
+            .trim();
       if (title && title !== chapter) {
         chapter = title;
         sections.push({ name: title, page: n });

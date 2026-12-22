@@ -268,3 +268,39 @@ test("模型命中后文应用时优先同名小节，跳转时不沿用旧页�
   assert.doesNotMatch(map.topics[0].core_summary, /后文刚体应用/);
   assert.match(map.notice!, /同名小节正文/);
 });
+
+test("带复习要求时提取概念，保留标题、组合条件和精确命中", async () => {
+  const index = pages(
+    "目录\n罗尔定理 …… 5",
+    "第一节 罗尔定理\n两端点函数值相等，检验全部假设。",
+    "习题\n拉格朗日中值定理的适用条件",
+    "第二节 拉格朗日中值定理\n闭区间连续，开区间内可导。",
+    "对数不等式\n用 ln 函数的导数估计。",
+    "动量守恒的适用条件\n动量守恒的适用条件包括合外力为零。",
+    "动量守恒\n物体受力。",
+  );
+  const text = [
+    "罗尔定理的适用条件",
+    "拉格朗日中值定理的适用条件与常见易错点",
+    "对数不等式的常见易错点",
+    "罗尔定理与量子纠缠的适用条件",
+    "不存在的定理的适用范围",
+    "动量守恒的适用条件",
+  ];
+  const map = await buildMap(
+    text.join("\n"),
+    index,
+    demo,
+    new AbortController().signal,
+  );
+  assert.deepEqual(
+    map.topics.map((t) => t.topic_name),
+    text,
+  );
+  assert.deepEqual(
+    map.topics.map((t) => t.pdf_page),
+    [5, 7, 8, null, null, 9],
+  );
+  assert.match(map.topics[0].core_summary, /两端点/);
+  assert.equal(map.topics[0].book_page, 2);
+});

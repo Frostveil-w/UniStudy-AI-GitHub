@@ -11,20 +11,26 @@ where.exe npm.cmd >nul 2>nul
 if errorlevel 1 goto neednode
 "%NODE_BIN%" --version
 if errorlevel 1 goto neednode
-if not exist "node_modules\next\dist\bin\next" (
+set "REBUILD="
+if not exist "node_modules\next\dist\bin\next" set "REBUILD=1"
+rem 从旧版覆盖更新时，移除旧依赖树里的第二份公式渲染库。
+if exist "node_modules\micromark-extension-math\node_modules\katex\package.json" set "REBUILD=1"
+if defined REBUILD (
+  echo 正在安装依赖，请保持网络连接...
   call npm.cmd ci
-  if errorlevel 1 goto neednode
+  if errorlevel 1 goto failed
 )
 if not exist "public\pdfjs\build\pdf.worker.min.mjs" "%NODE_BIN%" scripts\assets.mjs
-if not exist ".next\BUILD_ID" (
-  echo 正在首次构建，请稍候...
+if errorlevel 1 goto failed
+if not exist ".next\BUILD_ID" set "REBUILD=1"
+if defined REBUILD (
+  echo 正在构建工作台，请稍候...
   "%NODE_BIN%" node_modules\next\dist\bin\next build --webpack
   if errorlevel 1 goto failed
 )
-echo UniStudy AI - http://127.0.0.1:3217
-"%NODE_BIN%" node_modules\next\dist\bin\next start -H 127.0.0.1 -p 3217
-if errorlevel 1 pause
-exit /b
+"%NODE_BIN%" scripts\start.mjs
+if errorlevel 1 goto failed
+exit /b 0
 :failed
 pause
 exit /b 1

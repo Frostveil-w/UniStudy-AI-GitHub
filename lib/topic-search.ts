@@ -72,6 +72,16 @@ function cleaned(s: string) {
     )
     .replace(/(?:[(:]?式\(?\d+[.-]\d+\)?\)?)$/, "");
 }
+// 第二轮只去掉明确的复习要求，保留“与”连接的其他学科概念和公式。
+function coreTopic(name: string) {
+  const core = name.replace(
+    /(?:[(:：,]|以及|及其|与|和|及)?(?:适用条件|使用条件|成立条件|适用范围|使用范围|常见易错点|常见错误|易错点|注意事项|解题步骤|解题方法|常见题型|典型例题|考查要点|易错陷阱|基本概念|定义|应用|推导)(?:[)。，,;；!?？]|$)$/,
+    "",
+  );
+  if (core === name || core.length < 2) return name;
+  return core;
+}
+
 // 长中文词若仅一个中间字符 OCR 错误，可在小标题中恢复；保留首尾和数字以区分不同定律。
 function nearTitle(s: string, n: string) {
   if (n.length !== s.length || s[0] !== n[0] || s.at(-1) !== n.at(-1))
@@ -116,8 +126,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
       },
     ];
   });
-  return (query: string) => {
-    const name = cleaned(query) || fold(query);
+  function find(name: string) {
     if (!name || name.length < 2) return;
     const card = cardFor(name);
     const root = card?.title ?? name;
@@ -262,5 +271,21 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
       }
     }
     return hit;
+  }
+  return (query: string) => {
+    const name = cleaned(query) || fold(query);
+    const match = find(name);
+    const exact = match && { ...match, concept: name };
+    if (exact?.tier === 0) return exact;
+    let core = name;
+    while (core.length >= 2) {
+      const shorter = coreTopic(core);
+      if (shorter === core) break;
+      core = shorter;
+    }
+    if (core === name || /(?:与|和|及|以及|[,(])$/.test(core)) return exact;
+    const fallback = find(core);
+    if (!fallback || (exact && exact.tier <= fallback.tier)) return exact;
+    return { ...fallback, concept: core };
   };
 }

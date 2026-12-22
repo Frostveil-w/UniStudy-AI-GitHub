@@ -53,3 +53,14 @@ test("无书签且无多页一致证据时保留原目录", () => {
     original,
   );
 });
+
+test("拒绝目录点线和跨页目录项，保留正文标题", () => {
+  const items = [
+    { page: 2, name: "第一章 函数 …… 1" },
+    { page: 3, name: "第一章 函数" },
+    { page: 4, name: "第二章 极限 · · · １２" },
+    { page: 5, name: "第三章 导数 ... 88" },
+  ];
+  assert.deepEqual(chapterSections([], [], items), [items[1]]);
+  assert.equal(pageHeading([{ str: "第一章 函数 ........ 1" }]), "");
+});

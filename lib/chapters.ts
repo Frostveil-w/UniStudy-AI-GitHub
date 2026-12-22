@@ -6,6 +6,24 @@ function clean(value: string) {
     .replace(/\s+/g, " ")
     .replace(/(?<=\p{Script=Han})\s+(?=\p{Script=Han})/gu, "");
 }
+// 目录引导点后必须带页码或位于行末，避免误伤正文中的省略号。
+export function isContentsEntry(line: string) {
+  return /(?:^|[^.…·．⋯])(?:…{2,}|[.·．⋯]{3,})(?:[0-9０-９]+|[ivxlcdm]+)?$/i.test(
+    line.replace(/\s/g, ""),
+  );
+}
+
+export function isContentsPage(text: string) {
+  const lines = text.split(/\r?\n/).filter((l) => l.trim());
+  return (
+    lines
+      .slice(0, 4)
+      .some((l) =>
+        /^(?:目录|contents|tableofcontents)$/i.test(l.replace(/\s/g, "")),
+      ) || lines.filter(isContentsEntry).length >= 2
+  );
+}
+
 // 在拼接正文前识别独立的页眉文本块，排除目录点线和正文中的章节引用。
 export function pageHeading(items: object[]) {
   for (const item of items) {
@@ -14,6 +32,7 @@ export function pageHeading(items: object[]) {
     if (!name || /^\d{1,5}$/.test(name)) continue;
     return name.length <= 80 &&
       chapter.test(name) &&
+      !isContentsEntry(name) &&
       !/[。！？；…]|[·.]{3}/.test(name)
       ? name
       : "";
@@ -27,14 +46,16 @@ export function chapterSections(
   headers: Section[],
   fallback: Section[],
 ) {
+  if (fallback.some((s) => isContentsEntry(s.name)))
+    fallback = fallback.filter((s) => !isContentsEntry(s.name));
   const result = bookmarks
     .map((s) => ({ ...s, name: clean(s.name) }))
-    .filter((s) => s.name);
+    .filter((s) => s.name && !isContentsEntry(s.name));
   const key = (name: string) => chapter.exec(name)?.[1].toLowerCase();
   const groups = new Map<string, Section[]>();
   for (const h of headers) {
     const number = key(h.name);
-    if (!number) continue;
+    if (!number || isContentsEntry(h.name)) continue;
     if (!groups.has(number)) groups.set(number, []);
     groups.get(number)!.push(h);
   }

@@ -124,7 +124,7 @@ const normalize = (text: string) =>
   text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 type Search = ReturnType<typeof topicSearch>;
 function localPoint(topic: Topic, found: ReturnType<Search>) {
-  const name = normalize(topic.topic_name);
+  const name = found?.concept ?? normalize(topic.topic_name);
   if (!found)
     return {
       topic_name: topic.topic_name,

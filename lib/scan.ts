@@ -89,9 +89,7 @@ async function outlines(
   };
   await walk(await doc.getOutline().catch(() => []), 0);
   const bookmarks = [...titles].map(([page, name]) => ({ name, page }));
-  const sections = headers.length
-    ? chapterSections(bookmarks, headers, index.sections)
-    : bookmarks.sort((a, b) => a.page - b.page);
+  const sections = chapterSections(bookmarks, headers, index.sections);
   if (!sections.length || sections === index.sections) return;
   index.sections = sections;
   titles.clear();

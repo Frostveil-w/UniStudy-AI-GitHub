@@ -1,3 +1,4 @@
+import { isContentsEntry } from "./chapters";
 import { Failure } from "./http";
 import type { Material } from "./materials";
 import { modes, type Notes, type Mode, type Version } from "./note-modes";
@@ -86,6 +87,7 @@ function classify(text: string): Kind {
     /易错|避免|错误|不可|不能|注意|切勿|陷阱|漏掉|越界|必须先|误区/.test(text)
   )
     return "易错";
+  if (/^定理\s*\d/.test(text)) return "必背";
   if (/公式|[=＝⇒∑∫]|\\(?:frac|sum|sqrt)/.test(text)) return "公式";
   if (
     /定义|定理|原理|守恒|条件|结论|关键|重要|当且仅当|复杂度|称为|是指/.test(
@@ -97,28 +99,115 @@ function classify(text: string): Kind {
   return "重点";
 }
 
+// 只在同一 PDF 页内修复排版换行，保留幻灯片项目、标题、列表和独立公式的边界。
+function excerptLines(page: string, pdf: boolean) {
+  const lines: string[] = [];
+  const boundary =
+    /^(?:[•●▪◆*-]\s*|[（(]?\d+[)）.、]|第[一二三四五六七八九十百零\d]+[章节]|图\s*\d|例\s*\d|思考与练习|演算区|定理\s*\d)/;
+  let pending = "";
+  for (const raw of page.split(/\r?\n/)) {
+    const line = raw.trim().replace(/\0/g, "").replace(/\s+/g, " ");
+    if (
+      !line ||
+      isContentsEntry(line) ||
+      /^(?:目\s*录|contents|table of contents)$/i.test(line) ||
+      (pdf &&
+        (/^.{1,100}·\s*(?:\d+|[ivxlcdm]+)\s*·$/i.test(line) ||
+          /^(?:演算区|思考与练习)$/.test(line)))
+    ) {
+      if (pending) lines.push(pending);
+      pending = "";
+      continue;
+    }
+    // 有句末标点或独立结构时不向下合并。只把有明显续写证据的中文行接起来。
+    if (
+      pdf &&
+      pending &&
+      pending.length < 400 &&
+      !/[。！？；：:;!?]$/.test(pending) &&
+      !boundary.test(line) &&
+      !(
+        /^[（(]\d+[）)]/.test(pending) && /^(?:那么|则|因此|所以)/.test(line)
+      ) &&
+      !/[=＝∑∫$]/.test(pending + line) &&
+      /[\p{Script=Han}，、,]$/u.test(pending) &&
+      /^\p{Script=Han}/u.test(line) &&
+      (/[，、,的这该在与和将为及]$/.test(pending) ||
+        (!boundary.test(pending) &&
+          pending.length >= 18 &&
+          /[，。；！？]/.test(line)))
+    ) {
+      pending += line;
+    } else {
+      if (pending) lines.push(pending);
+      pending = line;
+    }
+  }
+  if (pending) lines.push(pending);
+  const points: string[] = [];
+  const diagram =
+    pdf && lines.length >= 5 && lines.some((l) => /^图\s*\d/.test(l));
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    // 定理的编号条件与紧跟的结论不可拆开抽样。常规列表和无关公式仍各自独立。
+    if (
+      pdf &&
+      /(?:满足|条件|假设)[：:]$/.test(line) &&
+      /^[（(]1[）)]/.test(lines[i + 1] ?? "")
+    ) {
+      let end = i + 1;
+      while (
+        end < lines.length &&
+        end - i <= 8 &&
+        /^[（(]\d+[）)]/.test(lines[end])
+      )
+        end++;
+      if (/^(?:那么|则|因此|所以)/.test(lines[end] ?? "")) {
+        if (
+          /(?:使得|有|为|如下)[：:]?$/.test(lines[end]) &&
+          /[=＝≤≥]/.test(lines[end + 1] ?? "")
+        )
+          end++;
+        const statement = lines.slice(i, end + 1).join(" ");
+        if (statement.length <= 380) {
+          points.push(statement);
+          i = end;
+          continue;
+        }
+      }
+    }
+    // 图中的短坐标标签不作为单独的背诵条目。
+    if (diagram && /^[A-Za-zα-ω](?:\s+[A-Za-zα-ω]){0,3}$/u.test(line)) continue;
+    points.push(...line.split(/(?<=[。！？；])/u));
+  }
+  return points;
+}
+
 // 本地模式按原句选取，重复文本只保留一份，保留来自不同文件的页号。
 export function localPoints(files: Material[]) {
   const points: Point[] = [];
   for (const [i, f] of files.entries()) {
-    const candidates: Point[] = [];
+    const excerpts: Point[] = [];
     for (const [j, page] of f.pages.entries()) {
-      for (const line of page.split(/\n+|(?<=[。！？；])/u)) {
+      for (const line of excerptLines(page, /\.pdf$/i.test(f.name))) {
         const text = line.trim().replace(/\s+/g, " ");
         if (!text || /^[\d\s./-]+$/.test(text)) continue;
-        candidates.push({
+        excerpts.push({
           text,
           kind: classify(text),
           refs: [i + 1 + ":" + (j + 1)],
         });
       }
     }
+    // 在抽样前合并重复句及出处，避免重复页眉或例题占用不同抽样名额。
+    const candidates = unique(excerpts);
     // 长资料分段抽样，避免结果全部来自开头。
     const n = Math.min(
       candidates.length,
       Math.max(40, Math.floor(480 / files.length)),
     );
     const score = (p: Point) =>
+      (/^定理\s*\d/.test(p.text) && /[（(]1[）)]/.test(p.text) ? 8 : 0) +
       (p.kind === "重点" || p.kind === "理解" ? 0 : 3) +
       (p.text.length >= 9 && p.text.length <= 150 ? 4 : 0);
     for (let k = 0; k < n; k++) {
