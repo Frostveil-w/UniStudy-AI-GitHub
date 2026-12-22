@@ -109,7 +109,7 @@ export function useMistakes(
     const data: MistakeDraft = {
       bookId,
       questionSummary,
-      mode,
+      mode: result.retrievalOnly ? "lookup" : mode,
       matchedSections: result.matched_sections,
       missingKnowledge: result.missing_knowledge,
       solutionContent: result.solution_content,
@@ -159,6 +159,7 @@ function Card({
           {row.mastered ? "已掌握" : "标为已掌握"}
         </button>
         {row.mode === "hint" && <span className="hint-label">仅提示</span>}
+        {row.mode === "lookup" && <span className="hint-label">待解析</span>}
         <time dateTime={row.createdAt}>
           {new Date(row.createdAt).toLocaleDateString("zh-CN")}
         </time>
@@ -203,9 +204,13 @@ function Card({
       </button>
       {open && (
         <div className="mistake-answer">
-          {row.mode === "hint" && (
+          {row.mode !== "full" && (
             <div className="hint-upgrade">
-              <span>已收藏引导提示</span>
+              <span>
+                {row.mode === "lookup"
+                  ? "仅有检索结果，请配置模型后补全"
+                  : "已收藏引导提示"}
+              </span>
               <button
                 disabled={!!notebook.busy}
                 onClick={() => notebook.complete(row.id)}
@@ -242,6 +247,8 @@ export default function MistakeBook({
   );
   const counts = [rows.length, rows.length - mastered, mastered];
   const hints = shown.filter((row) => row.mode === "hint").length;
+  const pending = shown.filter((row) => row.mode === "lookup").length;
+  const exportCount = shown.length - pending;
   function download() {
     const data = new Blob([ankiCsv(shown, book.offset)], {
       type: "text/csv;charset=utf-8",
@@ -271,8 +278,8 @@ export default function MistakeBook({
           </div>
           <button
             className="secondary anki"
-            title={"导出当前筛选的 " + shown.length + " 道题"}
-            disabled={!shown.length || !!notebook.busy}
+            title={"导出当前筛选的 " + exportCount + " 道题"}
+            disabled={!exportCount || !!notebook.busy}
             onClick={download}
           >
             <Download />
@@ -298,6 +305,11 @@ export default function MistakeBook({
             </button>
           ))}
         </div>
+        {pending > 0 && (
+          <p className="anki-note">
+            {pending} 道待解析题暂不导出。展开后可选择「生成完整解析」。
+          </p>
+        )}
         {hints > 0 && (
           <p className="anki-note">
             当前有 {hints}{" "}

@@ -1,4 +1,5 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { ExamSession, readSession, writeSession } from "@/lib/study-session";
 import {
   ArrowUpRight,
   Check,
@@ -30,11 +31,13 @@ export default function Exam({
   settings: Settings;
   locate: (p: number) => void;
 }) {
-  const [text, type] = useState(""),
+  const sessionKey = "unistudy:exam:1:" + book.id;
+  const [cached] = useState(() => readSession(sessionKey, ExamSession));
+  const [text, type] = useState(cached?.text ?? ""),
     [files, choose] = useState<File[]>([]),
-    [result, show] = useState<ReviewMap>();
-  const [checked, check] = useState<number[]>([]),
-    [editing, edit] = useState(true);
+    [result, show] = useState<ReviewMap | undefined>(cached?.result);
+  const [checked, check] = useState<number[]>(cached?.checked ?? []),
+    [editing, edit] = useState(cached?.editing ?? true);
   const [busy, wait] = useState(false),
     [error, warn] = useState(""),
     [active, setActive] = useState(-1);
@@ -54,7 +57,31 @@ export default function Exam({
     ? physicsCards.map((c) => c.title)
     : bookTopics(book.sections);
   const provided = !!(text.trim() || files.length);
-  const [localPlan, setLocalPlan] = useState(false);
+  const [localPlan, setLocalPlan] = useState(cached?.localPlan ?? false);
+  const [saveFailed, setSaveFailed] = useState(false);
+  // 文件型提纲仅在恢复时用识别出的考点替代附件，不影响本次编辑和重新生成。
+  const [fromFiles, setFromFiles] = useState(false);
+  useEffect(() => {
+    const restoredText =
+      fromFiles && result
+        ? result.topics
+            .map(
+              (t) =>
+                (t.importance === "未标注" ? "" : "【" + t.importance + "】") +
+                t.topic_name,
+            )
+            .join("\n")
+        : text;
+    setSaveFailed(
+      !writeSession(sessionKey, ExamSession, {
+        text: restoredText,
+        result,
+        checked,
+        editing,
+        localPlan,
+      }),
+    );
+  }, [sessionKey, text, result, checked, editing, localPlan, fromFiles]);
   async function makeSheet(refresh = false, map = result, local = localPlan) {
     if (!map || generating) return;
     if (sheet && !refresh) {
@@ -103,6 +130,7 @@ export default function Exam({
       );
       show(map);
       setLocalPlan(local);
+      setFromFiles(files.length > 0);
       if (local) type(outline);
       saveSheet(undefined);
       report("");
@@ -120,6 +148,11 @@ export default function Exam({
   }
   return (
     <div className="exam" ref={view}>
+      {saveFailed && (
+        <p className="error" role="alert">
+          浏览器存储不可用或空间不足，刷新前请导出复习结果。
+        </p>
+      )}
       <div className="exam-switch" role="group" aria-label="复习方式">
         <button aria-pressed={!independent} onClick={() => switchMode(false)}>
           教材映射
@@ -152,6 +185,7 @@ export default function Exam({
                     "【高频核心】拉格朗日中值定理\n【重点掌握】罗尔定理\n对数不等式\n【了解即可】傅里叶变换",
                   );
                   choose([]);
+                  setFromFiles(false);
                   warn("");
                 }}
               >
@@ -165,7 +199,10 @@ export default function Exam({
             placeholder={"粘贴考点，建议每行一个…\n例如，拉格朗日中值定理"}
             aria-label="复习提纲"
             maxLength={16000}
-            onChange={(e) => type(e.target.value)}
+            onChange={(e) => {
+              setFromFiles(false);
+              type(e.target.value);
+            }}
           />
           <FilePicker
             outline

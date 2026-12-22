@@ -16,8 +16,24 @@ export const Draft = z.strictObject({
   ),
   missingKnowledge: Homework.shape.missing_knowledge,
   solutionContent: Homework.shape.solution_content.trim().min(1),
-  mode: z.enum(["full", "hint"]).default("full"),
+  mode: z.enum(["full", "hint", "lookup"]).default("full"),
 });
+// 兼容旧版误存的固定检索文案，不靠关键词猜测真实解析，不改原文件或掌握状态。
+function normalizeMode<T extends z.output<typeof Draft>>(row: T): T {
+  const s = row.solutionContent;
+  if (
+    s ===
+      "离线检索已找到相关教材片段。点击页码查看原文，配置模型后可生成个性化讲解。" ||
+    s === "没有找到相关内容。请换一个关键词，或检查 PDF 是否含文字层。" ||
+    s ===
+      "在可检索的正文中未找到可靠匹配。可尝试公式全名、编号或书中的原词。" ||
+    /^在 \*\*(?:课本第 \d+ 页（PDF 第 \d+ 页）|PDF 第 \d+ 页)\*\* 找到了匹配内容。点击下方页码对照原文。(?: 扫描件中的数学符号请以原图为准。)?$/.test(
+      s,
+    )
+  )
+    row.mode = "lookup";
+  return row;
+}
 const RecordSchema = Draft.extend({
   id: z.uuid(),
   createdAt: z.iso.datetime(),
@@ -35,7 +51,7 @@ export async function listMistakes(book: string): Promise<Mistake[]> {
       .array(RecordSchema)
       .parse(JSON.parse(await readFile(name, "utf8")));
     if (rows.some((row) => row.bookId !== book)) throw Error();
-    return rows;
+    return rows.map(normalizeMode);
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
     throw new Failure(
@@ -82,14 +98,14 @@ export function requiredMistake(rows: Mistake[], id: string) {
   return row;
 }
 export function addMistake(input: MistakeDraft) {
-  const data = Draft.parse(input);
+  const data = normalizeMode(Draft.parse(input));
   return edit(data.bookId, (rows) => {
     // 同一教材、同一题干只保留一条。收到完整答案时允许升级已保存的提示。
     const old = rows.find(
       (row) => row.questionSummary === data.questionSummary,
     );
     if (old) {
-      if (old.mode === "hint" && data.mode === "full") Object.assign(old, data);
+      if (old.mode !== "full" && data.mode === "full") Object.assign(old, data);
       return old;
     }
     const row = {
@@ -125,7 +141,7 @@ export function saveExplanation(
 ) {
   return edit(book, (rows) => {
     const row = requiredMistake(rows, id);
-    if (row.mode === "hint") {
+    if (row.mode !== "full") {
       Object.assign(
         row,
         Draft.parse({

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { Importance, PageNumber, ReviewMap } from "./study";
 import type { Index } from "./retrieval";
 import { pageRoles, type PageRole } from "./page-role";
-import { topicSearch } from "./topic-search";
+import { topicConcept, topicSearch } from "./topic-search";
 import { ModelOutputError, structured } from "./ai";
 import { Failure } from "./http";
 import type { Connection } from "./session";
@@ -123,8 +123,16 @@ function split(text: string): Topic[] {
 const normalize = (text: string) =>
   text.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
 type Search = ReturnType<typeof topicSearch>;
+// PDF 字形映射缺失时不能通过删除坏字符来“修复”等式，整段公式都需要核实。
+const damaged = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffd]/;
+const verifyFormula = "部分符号无法识别，请对照教材原页核对公式。";
+function safeExcerpt(text: string) {
+  if (!damaged.test(text)) return text;
+  const intact = text.split(/(?<=[。！？])|\n/).filter((s) => !damaged.test(s));
+  return [...intact.filter(Boolean), verifyFormula].join(" ");
+}
 function localPoint(topic: Topic, found: ReturnType<Search>) {
-  const name = found?.concept ?? normalize(topic.topic_name);
+  const name = topicConcept(topic.topic_name);
   if (!found)
     return {
       topic_name: topic.topic_name,
@@ -135,6 +143,12 @@ function localPoint(topic: Topic, found: ReturnType<Search>) {
       external_tips: topic.tip || extra,
     };
   const { row: hit, snippet: excerpt, card } = found;
+  // 章节命中的是本节开头时，按本页标题和定理条件恢复公式，不能只看章名。
+  const rolle =
+    (name === "罗尔定理" ||
+      (normalize(hit.chapter).endsWith(normalize(topic.topic_name)) &&
+        /第[一二三四五六七八九十\d]+节\s*罗尔定理/.test(hit.text))) &&
+    hit.text.includes("两端点函数值相等");
   const known =
     hit.text.includes("拉格朗日中值定理") &&
     hit.text.includes("闭区间") &&
@@ -142,11 +156,11 @@ function localPoint(topic: Topic, found: ReturnType<Search>) {
   // 公式库是复习提示，页码始终来自本次正文匹配，避免直接打印 OCR 的乱码。
   const summary = card
     ? "$" + card.formula + "$\n\n" + card.hint
-    : name === "罗尔定理" && hit.text.includes("两端点函数值相等")
-      ? "闭区间连续、开区间可导且两端点等高。至少存在一点 $\\xi$ 使 $f^{\\prime}(\\xi)=0$。"
+    : rolle
+      ? "罗尔定理：闭区间连续、开区间可导且两端点等高。至少存在一点 $\\xi\\in(a,b)$ 使 $f^{\\prime}(\\xi)=0$。"
       : name === "对数不等式" && hit.text.includes("ln")
         ? "对 $f(t)=\\ln(1+t)$ 在 $[0,x]$ 上使用中值定理。由 $0<\\xi<x$ 估计导数，得到对数的上下界。"
-        : "教材摘录 · " + excerpt;
+        : "教材摘录 · " + safeExcerpt(excerpt);
   return {
     topic_name: topic.topic_name,
     importance: topic.importance,
@@ -451,7 +465,8 @@ function chapterAt(sections: SheetInput["sections"], page: number | null) {
 }
 // 离线仅压缩已有摘录，尽量按完整句子保留数学表达式。
 function excerpt(value: string) {
-  const text = value.replace(/^教材摘录\s*·\s*/, "").trim();
+  const text = safeExcerpt(value.replace(/^教材摘录\s*·\s*/, "").trim());
+  if (text.includes(verifyFormula)) return text;
   if (text.length <= 150) return text;
   const first = text.split(/(?<=[。！？])\s*/)[0];
   return first.length >= 12 && first.length <= 150 ? first : text;
@@ -465,14 +480,18 @@ function localContent(t: Point) {
       ? ""
       : excerpt(t.core_summary);
   let trap = "";
-  if (t.topic_name === "罗尔定理" && summary.includes("两端点等高"))
+  const concept = topicConcept(t.topic_name);
+  if (
+    (concept === "罗尔定理" || summary.startsWith("罗尔定理：")) &&
+    summary.includes("两端点等高")
+  )
     trap = "两端点函数值必须相等，内点不一定唯一。";
-  if (t.topic_name === "拉格朗日中值定理" && summary.includes("开区间可导"))
+  if (concept === "拉格朗日中值定理" && summary.includes("开区间可导"))
     trap = "只保证存在内点，不保证取在区间中点。";
-  if (t.topic_name === "对数不等式" && summary.includes("ln"))
+  if (concept === "对数不等式" && summary.includes("ln"))
     trap = "对正数取倒数时不等号反向。";
   // 离线示例中未匹配的考点明确归入课外补充，保留公式采用的约定。
-  if (t.topic_name === "傅里叶变换" && !t.pdf_page && external === extra)
+  if (concept === "傅里叶变换" && !t.pdf_page && external === extra)
     return {
       summary,
       trap: "频率与角频率约定不同，注意 $2\\pi$ 因子。",
@@ -521,9 +540,9 @@ export async function buildCheatSheet(input: SheetInput, conn: Connection) {
     const ai = results.get(t.topic_id),
       local = localContent(t);
     const chapter = t.chapter || ai?.chapter.trim() || "核心考点";
-    const summary = ai?.summary.trim() || local.summary;
-    const trap = ai ? ai.trap.trim() : local.trap;
-    const addition = ai?.extra.trim() || local.extra;
+    const summary = safeExcerpt(ai?.summary.trim() || local.summary);
+    const trap = safeExcerpt(ai?.trap.trim() || local.trap);
+    const addition = safeExcerpt(ai?.extra.trim() || local.extra);
     const content =
       [
         summary,

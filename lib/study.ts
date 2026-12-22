@@ -39,6 +39,8 @@ export const Homework = z.strictObject({
   solution_content: z.string().min(1),
 });
 export const HomeworkResult = Homework.extend({
+  // 检索可能发生在任何模型下。仅返回原文位置时，不能按用户请求的模式认定为答案。
+  retrievalOnly: z.literal(true).optional(),
   // 识图结果随解析一同复用，收藏题图时无需保存原图或再次识别。
   recognized_question: z.string().optional(),
   sources: z.array(z.strictObject({ url: z.string(), title: z.string() })),

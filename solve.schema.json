@@ -65,6 +65,10 @@
       "type": "string",
       "minLength": 1
     },
+    "retrievalOnly": {
+      "type": "boolean",
+      "const": true
+    },
     "recognized_question": {
       "type": "string"
     },

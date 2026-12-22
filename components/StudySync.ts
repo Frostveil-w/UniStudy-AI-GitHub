@@ -2,6 +2,12 @@ import { useEffect, useRef, useState } from "react";
 import type { Book } from "@/lib/schema";
 import type { SharedTurn, SyncData } from "@/lib/lan-types";
 import { shelf } from "./Bookshelf";
+import { z } from "zod";
+import { readSession, writeSession } from "@/lib/study-session";
+const Position = z.object({
+  session: z.string(),
+  cursor: z.int().nonnegative(),
+});
 
 // 每个页面拥有独立来源编号，避免自己收到重复回答。
 let device = "";
@@ -33,6 +39,10 @@ export function useStudySync(
   const cursor = useRef({ book: "", session: "", cursor: 0 });
   useEffect(() => {
     if (restoring) return;
+    // 刷新或切回教材时，从当前标签页已收到的位置续传，避免回放覆盖本地恢复的对话。
+    const key = "unistudy:sync:1:" + book.id;
+    const saved = readSession(key, Position);
+    if (saved) cursor.current = { book: book.id, ...saved };
     let alive = true,
       timer: ReturnType<typeof setTimeout>;
     async function poll() {
@@ -84,6 +94,7 @@ export function useStudySync(
             cursor: data.cursor!,
           };
           listener.current(data, other);
+          writeSession(key, Position, cursor.current);
         }
       } catch {
         if (alive) {

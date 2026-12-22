@@ -158,6 +158,22 @@ export default function Workspace({
     [focus, expand] = useState(false),
     [mobile, show] = useState(false);
   const [large, bigger] = useState(false);
+  // 小屏重新打开时回到刷新前所在的一侧，不改变切书和页码联动行为。
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("unistudy:mobile") === "chat") show(true);
+    } catch {
+      /* 浏览器禁止存储时沿用默认布局 */
+    }
+  }, []);
+  useEffect(() => {
+    if (restoring) return;
+    try {
+      sessionStorage.setItem("unistudy:mobile", mobile ? "chat" : "reader");
+    } catch {
+      /* 不影响阅读 */
+    }
+  }, [restoring, mobile]);
   useEffect(
     () => () => {
       if (book.url.startsWith("blob:")) URL.revokeObjectURL(book.url);

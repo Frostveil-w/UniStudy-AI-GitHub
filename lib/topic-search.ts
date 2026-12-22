@@ -82,6 +82,18 @@ function coreTopic(name: string) {
   return core;
 }
 
+// 检索和速查表使用同一套去后缀规则，展示时仍保留提纲原名。
+export function topicConcept(query: string) {
+  const name = cleaned(query) || fold(query);
+  let core = name;
+  while (core.length >= 2) {
+    const shorter = coreTopic(core);
+    if (shorter === core) break;
+    core = shorter;
+  }
+  return /(?:与|和|及|以及|[,(])$/.test(core) ? name : core;
+}
+
 // 长中文词若仅一个中间字符 OCR 错误，可在小标题中恢复；保留首尾和数字以区分不同定律。
 function nearTitle(s: string, n: string) {
   if (n.length !== s.length || s[0] !== n[0] || s.at(-1) !== n.at(-1))
@@ -277,13 +289,8 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
     const match = find(name);
     const exact = match && { ...match, concept: name };
     if (exact?.tier === 0) return exact;
-    let core = name;
-    while (core.length >= 2) {
-      const shorter = coreTopic(core);
-      if (shorter === core) break;
-      core = shorter;
-    }
-    if (core === name || /(?:与|和|及|以及|[,(])$/.test(core)) return exact;
+    const core = topicConcept(query);
+    if (core === name) return exact;
     const fallback = find(core);
     if (!fallback || (exact && exact.tier <= fallback.tier)) return exact;
     return { ...fallback, concept: core };

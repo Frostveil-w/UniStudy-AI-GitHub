@@ -13,36 +13,39 @@ function cell(text: string) {
   return '"' + safe.replace(/"/g, '""') + '"';
 }
 export function ankiCsv(rows: Mistake[], offset: number) {
-  const data = rows.map((row) => {
-    const clues = [
-      ...row.matchedSections.map(
-        (x) => x.chapter_title + " · " + pageLabel(x.pdf_page, offset),
-      ),
-      ...row.missingKnowledge.map((x) => x.concept_name),
-    ];
-    const front = [
-      row.questionSummary,
-      clues.length ? "考点提示　" + [...new Set(clues)].join("、") : "",
-    ]
-      .filter(Boolean)
-      .join("\n\n");
-    const back = [
-      ...row.missingKnowledge.map((x) =>
-        [
-          x.concept_name,
-          x.formula_latex
-            ? "$" + x.formula_latex.replace(/^\$+|\$+$/g, "") + "$"
-            : "",
-          x.explanation,
-        ]
-          .filter(Boolean)
-          .join("　"),
-      ),
-      row.mode === "hint"
-        ? "引导提示\n" + row.solutionContent
-        : row.solutionContent,
-    ].join("\n\n");
-    return cell(front) + "," + cell(back);
-  });
+  // 没有解答的检索记录仍留在错题本，不能把引导配置模型的文案当作卡片背面。
+  const data = rows
+    .filter((row) => row.mode !== "lookup")
+    .map((row) => {
+      const clues = [
+        ...row.matchedSections.map(
+          (x) => x.chapter_title + " · " + pageLabel(x.pdf_page, offset),
+        ),
+        ...row.missingKnowledge.map((x) => x.concept_name),
+      ];
+      const front = [
+        row.questionSummary,
+        clues.length ? "考点提示　" + [...new Set(clues)].join("、") : "",
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+      const back = [
+        ...row.missingKnowledge.map((x) =>
+          [
+            x.concept_name,
+            x.formula_latex
+              ? "$" + x.formula_latex.replace(/^\$+|\$+$/g, "") + "$"
+              : "",
+            x.explanation,
+          ]
+            .filter(Boolean)
+            .join("　"),
+        ),
+        row.mode === "hint"
+          ? "引导提示\n" + row.solutionContent
+          : row.solutionContent,
+      ].join("\n\n");
+      return cell(front) + "," + cell(back);
+    });
   return "\uFEFFFront,Back\r\n" + data.join("\r\n") + "\r\n";
 }

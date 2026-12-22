@@ -135,6 +135,7 @@ async function solve(
     if (q.book === "sample" && question === example)
       return sampleSolution(q.mode, book.offset);
     return {
+      retrievalOnly: true,
       solution_content: pages.length
         ? "离线检索已找到相关教材片段。点击页码查看原文，配置模型后可生成个性化讲解。"
         : "没有找到相关内容。请换一个关键词，或检查 PDF 是否含文字层。",

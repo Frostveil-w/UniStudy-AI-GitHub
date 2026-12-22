@@ -24,6 +24,7 @@ import { References, Knowledge } from "./AnswerDetails";
 import Markdown from "./Markdown";
 import { type HomeworkResult as Result, pageLabel } from "@/lib/study";
 import { example, sampleSolution } from "@/lib/sample";
+import { ChatSession, readSession, writeSession } from "@/lib/study-session";
 import { MathText, Modal, Sources, request } from "./Common";
 import { display, textOnly, type Settings } from "@/lib/providers";
 type Turn = {
@@ -67,7 +68,11 @@ function Reply({
     .slice(0, 16000)
     .trim();
   const previous = notebook.rows.find((row) => row.questionSummary === summary);
-  const upgrade = previous?.mode === "hint" && turn.mode === "full";
+  const upgrade =
+    !!previous &&
+    previous.mode !== "full" &&
+    !r.retrievalOnly &&
+    turn.mode === "full";
   const saved = !!previous && !upgrade;
   async function save() {
     try {
@@ -97,14 +102,20 @@ function Reply({
     <article>
       <div className="question">
         {turn.img && <img alt="习题图片" src={turn.img} />}
-        <MathText text={turn.q} />
+        <MathText text={turn.q || (!turn.img && r.recognized_question) || ""} />
       </div>
       <div className="assistant">
         <span className="spark">
           <Sparkles size={17} fill="white" />
         </span>
         <strong>UniStudy AI</strong>
-        <small>{turn.mode === "hint" ? "引导模式" : "完整解析"}</small>
+        <small>
+          {r.retrievalOnly
+            ? "教材检索"
+            : turn.mode === "hint"
+              ? "引导模式"
+              : "完整解析"}
+        </small>
       </div>
       <Markdown text={r.solution_content} />
       <References
@@ -115,7 +126,10 @@ function Reply({
       <Knowledge items={r.missing_knowledge} />
       <Sources items={r.sources} />
       <div className="feedback">
-        <button onClick={save} title="复制解析">
+        <button
+          onClick={save}
+          title={r.retrievalOnly ? "复制检索结果" : "复制解析"}
+        >
           {copy ? <Check /> : <Copy />}
           {copy}
         </button>
@@ -150,7 +164,12 @@ export default function Chat({
   settings,
   configure,
 }: Props) {
-  const [panel, tab] = useState<"chat" | "exam" | "mistakes">("chat");
+  // Workspace 完成书架恢复后才挂载 Chat，切书时按 book.id 重新初始化。
+  const sessionKey = "unistudy:chat:1:" + book.id;
+  const [cached] = useState(() => readSession(sessionKey, ChatSession));
+  const [panel, tab] = useState<"chat" | "exam" | "mistakes">(
+    cached?.panel ?? "chat",
+  );
   const notebook = useMistakes(
     book.id,
     settings.revision,
@@ -162,20 +181,28 @@ export default function Chat({
   }, [history]);
   const demo = settings.service === "demo";
   const limited = textOnly(settings.service, settings.model);
-  const [turns, update] = useState<Turn[]>(() =>
-    book.id === "sample"
-      ? [
-          {
-            q: example,
-            mode: "hint",
-            revision: settings.revision,
-            result: sampleSolution("hint", book.offset),
-          },
-        ]
-      : [],
+  const [turns, update] = useState<Turn[]>(
+    () =>
+      cached?.turns ??
+      (book.id === "sample"
+        ? [
+            {
+              q: example,
+              mode: "hint",
+              revision: settings.revision,
+              result: sampleSolution("hint", book.offset),
+            },
+          ]
+        : []),
   );
-  const [past, archive] = useState<Turn[][]>([]),
-    [mode, select] = useState<Mode>("hint");
+  const [past, archive] = useState<Turn[][]>(cached?.past ?? []),
+    [mode, select] = useState<Mode>(cached?.mode ?? "hint");
+  const [saveFailed, setSaveFailed] = useState(false);
+  useEffect(() => {
+    setSaveFailed(
+      !writeSession(sessionKey, ChatSession, { panel, mode, turns, past }),
+    );
+  }, [sessionKey, panel, mode, turns, past]);
   const [q, type] = useState(""),
     [img, attach] = useState(""),
     [web, toggle] = useState(false);
@@ -185,7 +212,7 @@ export default function Chat({
     camera = useRef<HTMLInputElement>(null),
     image = useRef<HTMLInputElement>(null),
     input = useRef<HTMLTextAreaElement>(null);
-  const end = useRef(false);
+  const end = useRef(!!cached?.turns.length);
   useEffect(() => {
     if (end.current) {
       flow.current?.lastElementChild?.scrollIntoView({
@@ -398,6 +425,11 @@ export default function Chat({
           )}
         </div>
       )}
+      {saveFailed && panel === "chat" && (
+        <p role="alert" className="error">
+          浏览器存储不可用或空间不足，刷新前请复制需要保留的对话。
+        </p>
+      )}
       {notebook.error && panel !== "exam" && (
         <div className="mistake-error" role="alert">
           {notebook.error}
@@ -451,7 +483,7 @@ export default function Chat({
               offset={book.offset}
               locate={locate}
               again={() => {
-                type(t.q);
+                type(t.q || (!t.img && t.result.recognized_question) || "");
                 attach(t.img || "");
                 input.current?.focus();
               }}
@@ -605,7 +637,10 @@ export default function Chat({
       </div>
       {history && (
         <Modal title="对话历史" close={close}>
-          <p>仅保留本页当前教材的最近 10 组对话。</p>
+          <p>
+            当前标签页按教材保留最近 10
+            组历史对话，刷新后可恢复文字，原始题图不保存。
+          </p>
           {!turns.length && !past.length && <p>暂无历史记录</p>}
           <div className="menu">
             {turns.length > 0 && (

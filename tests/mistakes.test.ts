@@ -154,6 +154,27 @@ test("错题分书持久化、并发去重、补全提示、掌握切换与删�
   assert.deepEqual(completed.missingKnowledge, draft.missingKnowledge);
   await write("PATCH", address);
   assert.equal(calls, 1);
+  // 旧版将离线片段当成答案，读取后仍应保留原题、编号与掌握状态并支持补全。
+  const legacy = {
+    ...completed,
+    mode: "full",
+    mastered: true,
+    solutionContent:
+      "离线检索已找到相关教材片段。点击页码查看原文，配置模型后可生成个性化讲解。",
+  };
+  await writeFile(
+    ".data/mistakes/" + other + ".json",
+    JSON.stringify([legacy]),
+  );
+  const [pending] = await (await list(other)).json();
+  assert.equal(pending.mode, "lookup");
+  assert.equal(ankiCsv([pending], 2), "\uFEFFFront,Back\r\n\r\n");
+  assert.equal(ankiCsv([pending, completed], 2), ankiCsv([completed], 2));
+  const fixed = await (await write("PATCH", address)).json();
+  assert.equal(fixed.id, next.id);
+  assert.equal(fixed.mode, "full");
+  assert.equal(fixed.mastered, true);
+  assert.equal(calls, 2);
   await writeFile(".data/mistakes/sample.json", "{");
   assert.equal((await write("POST", draft)).status, 500);
   assert.equal(await readFile(".data/mistakes/sample.json", "utf8"), "{");

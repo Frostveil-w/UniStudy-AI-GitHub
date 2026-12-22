@@ -298,6 +298,7 @@ export function locationAnswer(
       "在可检索的正文中未找到可靠匹配。可尝试公式全名、编号或书中的原词。";
   return {
     demo,
+    retrievalOnly: true,
     sources: [],
     solution_content: message,
     missing_knowledge: [],
