@@ -13,7 +13,7 @@ import {
 import { ankiCsv } from "@/lib/anki";
 import type { Mistake, MistakeDraft } from "@/lib/mistakes";
 import type { Book, Mode } from "@/lib/schema";
-import type { HomeworkResult } from "@/lib/study";
+import { calibratedAnswer, type HomeworkResult } from "@/lib/study";
 import { MathText } from "./Common";
 import { Knowledge, References } from "./AnswerDetails";
 import Markdown from "./Markdown";
@@ -220,7 +220,13 @@ function Card({
               </button>
             </div>
           )}
-          <Markdown text={row.solutionContent} />
+          <Markdown
+            text={calibratedAnswer(
+              row.solutionContent,
+              row.matchedSections,
+              offset,
+            )}
+          />
           <Knowledge items={row.missingKnowledge} />
         </div>
       )}

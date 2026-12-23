@@ -22,7 +22,11 @@ import Exam from "./Exam";
 import MistakeBook, { useMistakes } from "./MistakeBook";
 import { References, Knowledge } from "./AnswerDetails";
 import Markdown from "./Markdown";
-import { type HomeworkResult as Result, pageLabel } from "@/lib/study";
+import {
+  calibratedAnswer,
+  type HomeworkResult as Result,
+  pageLabel,
+} from "@/lib/study";
 import { example, sampleSolution } from "@/lib/sample";
 import { ChatSession, readSession, writeSession } from "@/lib/study-session";
 import { MathText, Modal, Sources, request } from "./Common";
@@ -61,6 +65,11 @@ function Reply({
 }) {
   const [copy, set] = useState(""),
     r = turn.result;
+  const answer = calibratedAnswer(
+    r.solution_content,
+    r.matched_sections,
+    offset,
+  );
   // 题图和文字可同时提交。只持久化识别后的题干，不将原始图片写入错题本。
   const summary = [turn.q.trim(), r.recognized_question]
     .filter(Boolean)
@@ -78,7 +87,7 @@ function Reply({
     try {
       await navigator.clipboard.writeText(
         [
-          r.solution_content,
+          answer,
           ...r.matched_sections.map(
             (x) =>
               pageLabel(x.pdf_page, offset) +
@@ -117,7 +126,7 @@ function Reply({
               : "完整解析"}
         </small>
       </div>
-      <Markdown text={r.solution_content} />
+      <Markdown text={answer} />
       <References
         sections={r.matched_sections}
         offset={offset}
@@ -308,7 +317,11 @@ export default function Chat({
                 : "",
               mode === "hint" && last.mode === "full"
                 ? ""
-                : last.result.solution_content,
+                : calibratedAnswer(
+                    last.result.solution_content,
+                    last.result.matched_sections,
+                    book.offset,
+                  ),
             ]
               .join("\n")
               .slice(0, 1400)

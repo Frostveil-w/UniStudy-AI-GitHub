@@ -20,7 +20,7 @@ export function References({
             <div className="ref" key={x.pdf_page}>
               <button className="jump" onClick={() => locate(x.pdf_page)}>
                 <BookOpen />
-                {offset === 0
+                {offset === 0 || x.pdf_page <= offset
                   ? "PDF 第 " + x.pdf_page + " 页"
                   : "课本 " + pageLabel(x.pdf_page, offset)}
                 <i />

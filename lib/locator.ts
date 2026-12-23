@@ -1,6 +1,6 @@
 import { pageRoles } from "./page-role";
 import type { Index, Row } from "./retrieval";
-import type { HomeworkResult } from "./study";
+import { locationText, type HomeworkResult } from "./study";
 
 // 优先识别明确的页码请求。物理量“位置”和“哪里算错了”都不表示查书。
 export function asksLocation(input: string) {
@@ -280,18 +280,9 @@ export function locationAnswer(
   notice?: string,
 ): HomeworkResult {
   const primary = hits[0];
-  const where = primary
-    ? book.offset
-      ? "课本第 " +
-        primary.page_number +
-        " 页（PDF 第 " +
-        primary.pageNumber +
-        " 页）"
-      : "PDF 第 " + primary.pageNumber + " 页"
-    : "";
   const message = primary
     ? "在 **" +
-      where +
+      locationText(primary.pageNumber, book.offset) +
       "** 找到了匹配内容。点击下方页码对照原文。" +
       (book.scan ? " 扫描件中的数学符号请以原图为准。" : "")
     : notice ||

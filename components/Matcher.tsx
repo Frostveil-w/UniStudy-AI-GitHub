@@ -341,8 +341,9 @@ export default function Matcher({
                 {file
                   ? file.name +
                     " · " +
-                    (file.size / 1024 ** 2).toFixed(1) +
-                    " MB"
+                    (file.size < 1024 ** 2
+                        ? Math.ceil(file.size / 1024) + " KB"
+                        : (file.size / 1024 ** 2).toFixed(1) + " MB")
                   : "拖拽 PDF 到这里，或点击选择"}
                 <small>仅上传有权使用的教材，最大 {pdfMB} MB</small>
                 <small>扫描页在 Windows 本机识别，识别文字加密缓存</small>

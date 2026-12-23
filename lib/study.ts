@@ -87,3 +87,28 @@ export type Discovery = {
 export function pageLabel(pdf: number, offset: number) {
   return pdf > offset ? "P." + (pdf - offset) : "PDF " + pdf;
 }
+
+// 页码标识始终从物理页换算，前言和未校准的教材只显示 PDF 页。
+export function locationText(pdf: number, offset: number) {
+  const physical = "PDF 第 " + pdf + " 页";
+  return offset && pdf > offset
+    ? "课本第 " + (pdf - offset) + " 页（" + physical + "）"
+    : physical;
+}
+
+// 兼容已保存的检索结果。仅重算系统生成的定位句，保留普通题解、原文及扫描提示。
+export function calibratedAnswer(
+  text: string,
+  sections: HomeworkResult["matched_sections"],
+  offset: number,
+) {
+  const pdf = sections[0]?.pdf_page;
+  if (!pdf) return text;
+  return text.replace(
+    /^在 \*\*(?:课本第 \d+ 页（PDF 第 (\d+) 页）|PDF 第 (\d+) 页)\*\*(?= 找到了匹配内容。点击下方页码对照原文。)/,
+    (match, a, b) =>
+      Number(a ?? b) === pdf
+        ? "在 **" + locationText(pdf, offset) + "**"
+        : match,
+  );
+}

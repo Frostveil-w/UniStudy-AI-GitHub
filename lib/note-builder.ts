@@ -45,6 +45,7 @@ export function bodyPages(files: Material[]) {
             /^(?:第\s*)?\d{1,4}\s*(?:页|\/\s*\d+)$/.test(l) ||
             (page.length >= 3 &&
               l.length < 100 &&
+              !/[=＝∫∑]/.test(l) &&
               (counts.get(signature(l)) ?? 0) >=
                 Math.max(3, lines.length * 0.65))
           );
@@ -83,6 +84,7 @@ export function finalInstruction(chars: number) {
   ].join("\n");
 }
 function classify(text: string): Kind {
+  if (/^(?:课堂|课后)?(?:练习|习题|例题|思考题)/.test(text)) return "理解";
   if (
     /易错|避免|错误|不可|不能|注意|切勿|陷阱|漏掉|越界|必须先|误区/.test(text)
   )
@@ -90,7 +92,7 @@ function classify(text: string): Kind {
   if (/^定理\s*\d/.test(text)) return "必背";
   if (/公式|[=＝⇒∑∫]|\\(?:frac|sum|sqrt)/.test(text)) return "公式";
   if (
-    /定义|定理|原理|守恒|条件|结论|关键|重要|当且仅当|复杂度|称为|是指/.test(
+    /定义|定理|定律|原理|守恒|条件|结论|关键|重要|当且仅当|复杂度|称为|是指/.test(
       text,
     )
   )
@@ -191,7 +193,12 @@ export function localPoints(files: Material[]) {
     for (const [j, page] of f.pages.entries()) {
       for (const line of excerptLines(page, /\.pdf$/i.test(f.name))) {
         const text = line.trim().replace(/\s+/g, " ");
-        if (!text || /^[\d\s./-]+$/.test(text)) continue;
+        if (
+          !text ||
+          /^[\d\s./-]+$/.test(text) ||
+          /^(?:课后习题|课后练习|思考题|课堂练习|复习题)$/.test(text)
+        )
+          continue;
         excerpts.push({
           text,
           kind: classify(text),
@@ -307,12 +314,67 @@ function references(points: Point[], files: Material[]) {
 function safeName(name: string) {
   return name.replace(/[\r\n]/g, " ").replace(/[\\*_\x60<>\[\]]/g, "\\$&");
 }
+// 去重时同义排版保留第一条，按正文确定稳定顺序，来源编号仍取原始上传位置。
+function documentOrder(files: Material[]) {
+  return files
+    .map((file, i) => ({ file, i, key: file.pages.join("\n") }))
+    .sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+}
+
+// 先按每份材料的考点价值排序，再轮流取一条。固定内容顺序打破同分，
+// 资料编号只用于回溯原页，交换上传顺序不会改变本地模式的取舍。
+function interleave(points: Point[], order: number[]) {
+  const queues = order.map((i) => {
+    const rows = points.filter((p) =>
+      p.refs.some((ref) => ref.startsWith(i + 1 + ":")),
+    );
+    const formulas = rows.filter((p) => p.kind === "公式");
+    const rules = rows.filter((p) => p.kind === "必背");
+    const traps = rows.filter((p) => p.kind === "易错");
+    const conditions = rows.filter((p) =>
+      /仅当|只有|当.{1,40}时|若|前提|适用|必须|要求|为零时|满足/.test(p.text),
+    );
+    const queue = [
+      ...new Set(
+        [
+          formulas[0],
+          rules.find((p) => conditions.includes(p)) ??
+            rules[0] ??
+            conditions[0],
+          traps[0],
+          ...formulas,
+          ...conditions,
+          ...rules,
+          ...traps,
+          ...rows.filter((p) => p.kind === "重点" && p.text.length > 8),
+          ...rows.filter((p) => p.kind === "重点"),
+          ...rows,
+        ].filter((p): p is Point => !!p),
+      ),
+    ];
+    return queue;
+  });
+  const ordered = new Set<Point>();
+  for (let i = 0; i < Math.max(...queues.map((q) => q.length)); i++) {
+    for (const queue of queues) if (queue[i]) ordered.add(queue[i]);
+  }
+  // 模型未标注来源的条目仍可参与筛选，但不推测其文件或页码。
+  for (const p of points) ordered.add(p);
+  return [...ordered];
+}
+
 export function organize(
   items: Point[],
   files: Material[],
   inputChars: number,
 ): Notes {
-  const points = unique(items);
+  // 原文提取保持用户选择顺序。只在筛选时按来源稳定排序，同一文件内保留原文顺序。
+  const order = documentOrder(files).map(({ i }) => i);
+  const rank = (p: Point) =>
+    order.indexOf(Number(p.refs[0]?.split(":")[0]) - 1);
+  const points = unique(
+    files.length > 1 ? [...items].sort((a, b) => rank(a) - rank(b)) : items,
+  );
   if (!points.length)
     throw new Failure(
       "没有可用的复习要点，请检查资料文字层或使用本地摘录",
@@ -325,15 +387,18 @@ export function organize(
   const firsts = [core[0], firstFormula, core[1], ...traps.slice(0, 1)].filter(
     (p): p is Point => !!p,
   );
-  const ordered = [
-    ...new Set([
-      ...firsts,
-      ...traps.slice(1, 2),
-      ...core,
-      ...points.filter((p) => p.kind === "公式" || p.kind === "重点"),
-      ...points,
-    ]),
-  ];
+  const ordered =
+    files.length > 1
+      ? interleave(points, order)
+      : [
+          ...new Set([
+            ...firsts,
+            ...traps.slice(1, 2),
+            ...core,
+            ...points.filter((p) => p.kind === "公式" || p.kind === "重点"),
+            ...points,
+          ]),
+        ];
   // 大文件经过分批摘要后可能远短于原文。此时按可用信息量分档，避免三个版本完全相同。
   const available =
     points.reduce((n, p) => n + weight(p.text), 0) +
