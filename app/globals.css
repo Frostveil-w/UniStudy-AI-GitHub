@@ -2102,14 +2102,21 @@ dialog:has(.origin-row) .actions {
   gap: 10px;
   color: var(--violet);
 }
+/* 导入提示占用独立的一行，让读者可直接点击偏移和复习标签。 */
+main:has(> .shelf-notice) {
+  display: flex;
+  flex-direction: column;
+  height: 100dvh;
+}
+.shelf-notice + .panels {
+  flex: 1;
+  min-height: 0;
+}
 .shelf-notice {
-  position: fixed;
-  z-index: 22;
-  top: calc(var(--head) + 6px);
-  left: 50%;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 95vw;
+  flex-shrink: 0;
+  max-height: 24dvh;
+  overflow: auto;
+  justify-content: center;
   background: #fff6ed;
   border-radius: 12px;
   box-shadow: 0 3px 24px #14122714;
@@ -3573,4 +3580,30 @@ dialog:has(.origin-row) .actions {
   .formula-body {
     padding: 12px;
   }
+}
+
+/* 复习地图中，教材覆盖情况与复习进度分别展示。 */
+.exam-card:has(.adjacent-page) {
+  flex-wrap: wrap;
+}
+.exam-card .adjacent-page {
+  flex-basis: 100%;
+  margin-left: 31px;
+  justify-content: flex-start;
+  text-align: left;
+  font-size: 13px;
+}
+.topic-coverage {
+  display: inline-block;
+  margin-top: 6px;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--muted);
+}
+.topic-coverage.full {
+  color: #197557;
+}
+.topic-coverage.partial,
+.topic-coverage.unverified {
+  color: #8c5a17;
 }

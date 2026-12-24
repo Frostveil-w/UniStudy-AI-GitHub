@@ -51,6 +51,19 @@
           },
           "external_tips": {
             "type": "string"
+          },
+          "coverage": {
+            "type": "string",
+            "enum": [
+              "full",
+              "partial",
+              "unverified"
+            ]
+          },
+          "adjacent_pdf_page": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 10000
           }
         },
         "required": [

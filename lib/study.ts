@@ -61,6 +61,9 @@ export const ReviewPoint = z.strictObject({
   pdf_page: PageNumber.nullable(),
   core_summary: z.string().min(1),
   external_tips: z.string(),
+  // 老地图没有覆盖标记，刷新时仍能从原会话恢复。
+  coverage: z.enum(["full", "partial", "unverified"]).optional(),
+  adjacent_pdf_page: PageNumber.optional(),
 });
 export const ReviewMap = z.strictObject({
   topics: z.array(ReviewPoint).min(1).max(60),

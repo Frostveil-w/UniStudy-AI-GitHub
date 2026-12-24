@@ -109,6 +109,59 @@ export default function Exam({
       setGenerating(false);
     }
   }
+  // 老版本地图也能就地补查，按原始索引合并，保留已定位的摘要和复习勾选。
+  async function recheckMissing() {
+    if (!result || busy || generating) return;
+    const missing = result.topics.filter((t) => !t.pdf_page);
+    if (!missing.length) return;
+    wait(true);
+    report("");
+    try {
+      const updated = await request<ReviewMap>(
+        "map-outline",
+        JSON.stringify({
+          book: book.id,
+          offset: book.offset,
+          local: true,
+          text: missing.map((t, i) => i + 1 + "、" + t.topic_name).join("\n"),
+        }),
+        settings.revision,
+        { "Content-Type": "application/json" },
+      );
+      if (
+        updated.topics.length !== missing.length ||
+        updated.topics.some((t, i) => t.topic_name !== missing[i].topic_name)
+      )
+        throw new Error(
+          "题目顺序未通过核对，已保留原地图。请在编辑提纲中核对分段。",
+        );
+      let cursor = 0,
+        added = 0;
+      const topics = result.topics.map((t) => {
+        if (t.pdf_page) return t;
+        const hit = updated.topics[cursor++];
+        if (!hit.pdf_page) return { ...t, coverage: "unverified" as const };
+        added++;
+        return { ...hit, importance: t.importance };
+      });
+      show({
+        ...result,
+        topics,
+        notice:
+          "本地复核 " +
+          missing.length +
+          " 项，补回 " +
+          added +
+          " 项。" +
+          (updated.notice ?? ""),
+      });
+      if (added) saveSheet(undefined);
+    } catch (e) {
+      report((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
   async function generate(direct = false, localOnly = false) {
     if (busy || generating) return;
     wait(true);
@@ -280,7 +333,7 @@ export default function Exam({
               <h2>期末复习地图</h2>
               <button
                 className="try"
-                disabled={generating}
+                disabled={generating || busy}
                 onClick={() => edit(true)}
               >
                 <PenLine />
@@ -290,7 +343,7 @@ export default function Exam({
             <div className="sheet-entry">
               <button
                 className="secondary"
-                disabled={generating}
+                disabled={generating || busy}
                 onClick={() => void makeSheet()}
               >
                 {generating ? (
@@ -307,7 +360,7 @@ export default function Exam({
               {sheet && (
                 <button
                   className="try"
-                  disabled={generating}
+                  disabled={generating || busy}
                   onClick={() => void makeSheet(true)}
                 >
                   重新生成
@@ -355,6 +408,15 @@ export default function Exam({
               {result.topics.length} 项
               {result.demo && physics ? "　·　公式为复习提示，请对照原书" : ""}
             </p>
+            {result.topics.some((t) => !t.pdf_page) && (
+              <button
+                className="try mb-3"
+                disabled={busy || generating}
+                onClick={() => void recheckMissing()}
+              >
+                {busy ? "正在核对原文…" : "本地复核未定位项"}
+              </button>
+            )}
             {result.notice && (
               <p role="status" className="exam-note">
                 {result.notice}
@@ -407,6 +469,20 @@ export default function Exam({
                         <small>{t.importance}</small>
                       )}
                     </div>
+                    <span
+                      className={
+                        "topic-coverage " +
+                        (!page ? "unverified" : (t.coverage ?? ""))
+                      }
+                    >
+                      {!page
+                        ? "暂未找到可靠依据"
+                        : t.coverage === "partial"
+                          ? "教材部分覆盖"
+                          : t.coverage === "full"
+                            ? "教材明确覆盖"
+                            : "已定位教材"}
+                    </span>
                     <div className="topic-summary">
                       <MathText text={t.core_summary} />
                     </div>
@@ -420,11 +496,30 @@ export default function Exam({
                     )}
                     {t.external_tips && (
                       <div className="extra-tip">
-                        <b>课外补充提示</b>
+                        <b>
+                          {t.coverage === "partial"
+                            ? "核对提示"
+                            : page
+                              ? "补充提示"
+                              : "检索提示"}
+                        </b>
                         <MathText text={t.external_tips} />
                       </div>
                     )}
                   </button>
+                  {page && t.adjacent_pdf_page && (
+                    <button
+                      className="try adjacent-page"
+                      onClick={() => {
+                        setActive(i);
+                        locate(t.adjacent_pdf_page!);
+                      }}
+                    >
+                      {t.adjacent_pdf_page > page ? "续读" : "上文"}{" "}
+                      {pageLabel(t.adjacent_pdf_page, book.offset)} · PDF{" "}
+                      {t.adjacent_pdf_page}
+                    </button>
+                  )}
                 </div>
               );
             })}

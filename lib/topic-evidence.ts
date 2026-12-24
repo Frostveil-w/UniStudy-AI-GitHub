@@ -1,0 +1,230 @@
+import type { Row } from "./retrieval";
+
+// 页角色只描述整页。混排页须再排除章末栏目，尤其是 OCR 把习题标题粘在页眉末尾时。
+export function mainText(row: Row) {
+  let text = row.text.trim();
+  const lines = text.split(/\r?\n/);
+  if (lines.length > 1 && lines.at(-1)?.trim() === String(row.page_number)) {
+    text = lines.slice(0, -1).join("\n");
+  }
+  // 单独在小节名下排页码的奇数页，重复页眉不属于本页正文。
+  if (
+    /^第.{1,8}节.{1,50}$/.test(lines[0]) &&
+    lines[1]?.trim() === String(row.page_number) &&
+    lines.length > 2
+  )
+    text = lines.slice(2).join("\n");
+  const marker =
+    /课后思考(?:题)?|课后习题|本章小结|章末习题|本章习题|(?:^|\n)\s*(?:复习思考题|思考与练习|习题|思考题|练习题)(?=\s|\d|$)/m;
+  const cut = text.search(marker);
+  if (cut >= 0) text = text.slice(0, cut);
+  // 扫描教材常把偶数页的章名和正文连成一行。只去掉能复核的重复章名。
+  const body = text.replace(/^\d{1,4}\s*\n/, "");
+  if (
+    row.chapter.length >= 4 &&
+    /^第.+章/.test(row.chapter) &&
+    body.startsWith(row.chapter) &&
+    body.length > row.chapter.length
+  ) {
+    text = body.slice(row.chapter.length);
+  }
+  // 纸书页底引注会打断下页续文，仅清除有出处格式的尾注。
+  return text.replace(/[①-⑳]\s*《[^\n]{1,130}第\s*\d+\s*页。?\s*$/u, "").trim();
+}
+
+// 只接受明确注明的同义表述。录音误写、例子、公式限定不能作为同义词使用。
+export function questionForms(query: string) {
+  const raw = query
+    .normalize("NFKC")
+    .replace(/\s/g, "")
+    .replace(/[?！!。]+$/, "");
+  const alias = raw.match(
+    /\((?:通常|也|又|规范|标准)?(?:表述为|称为|叫作|称|叫|写作|即|简称|全称为|又称|也称)[:“「"]?([^()”」"]{2,45})[”」"]?\)$/,
+  );
+  const name = (
+    alias
+      ? raw.slice(0, -alias[0].length)
+      : raw.replace(/\(录音(?:作|为|误作)[^()]+\)$/, "")
+  )
+    .replace(
+      /^(?:请|试)?(?:为什么(?:说|必须|要)?|怎样(?:理解|认识|看待)?|如何(?:理解|认识|看待)?|简述|阐述|说明|论述|分析|谈谈|简要说明)/,
+      "",
+    )
+    .replace(/(?:是什么|有哪些|有何意义|是什么原因)$/, "");
+  const aspect =
+    /(?:(?:科学|基本|主要|丰富|重要|重大|实践|贯彻|实施|具体|现实|根本|深刻|核心|基本的)?(?:内涵|要求|意义|举措|措施|途径|原因|作用|内容|路径|做法|方法|要义|策略|对策|表现|特点|原则|价值))/;
+  const suffix = name.match(
+    new RegExp(
+      "的?(" +
+        aspect.source +
+        "(?:(?:以及|及其|与|和|及|、)" +
+        aspect.source +
+        ")*)$",
+    ),
+  );
+  const stem = suffix ? name.slice(0, -suffix[0].length) : name;
+  const reduced = stem.replace(
+    /^(?:新时代|我国|当前|中国共产党|持之以恒|持续|深入|推进|推动|促进|加快|加强|坚持|贯彻|落实|实施|实现|的)+/,
+    "",
+  );
+  const forms = new Set([name, alias?.[1] ?? "", stem]);
+  if (reduced.length >= 4) forms.add(reduced);
+  // “经济高质量发展”与“高质量发展”一类表达允许上位限定省略，但只作部分证据。
+  const narrower = reduced.match(
+    /^.{2,4}((?:高质量|可持续|现代化|数字化|绿色|协调|创新|协同|安全)(?:发展|治理|建设|转型|管理))$/,
+  )?.[1];
+  if (narrower) forms.add(narrower);
+  if (stem.endsWith("目标") && !stem.endsWith("总目标"))
+    forms.add(stem.slice(0, -2) + "总目标");
+  return {
+    forms: [...forms].filter((s) => s.length >= 2),
+    name,
+    stem,
+    narrower,
+    compound: !!suffix && /与|和|及|、/.test(suffix[1]),
+    action: /要求|措施|举措|路径|做法|如何|怎样/.test(raw),
+    causes: /为什么|原因|缘由/.test(raw),
+  };
+}
+
+// 匹配时保留字符对应关系，方便从原句截取，不从页首截断或直接使用页眉。
+export function prose(text: string) {
+  return text
+    .normalize("NFKC")
+    .replace(/[\s\u200b\u00ad]/g, "")
+    .replace(/[“”「」‘’]/g, "");
+}
+export function excerptAt(text: string, pos: number, length: number) {
+  const before = text.slice(0, pos);
+  const boundary = Math.max(
+    before.lastIndexOf("。"),
+    before.lastIndexOf("！"),
+    before.lastIndexOf("？"),
+  );
+  const start = before.endsWith(")")
+    ? pos
+    : Math.max(0, pos - 38, boundary + 1);
+  const end = Math.min(
+    text.length,
+    start + Math.max(155, pos - start + length),
+  );
+  const last = text.lastIndexOf("。", end - 1);
+  const snippet = text.slice(start, last >= pos + length + 14 ? last + 1 : end);
+  // 同一标题若紧跟重复的定义，直接保留定义，去掉后续独立问题。
+  const term = text.slice(pos, pos + length);
+  const body =
+    term && text.startsWith(term, pos + length)
+      ? snippet.slice(pos - start + length)
+      : term && before.endsWith(term)
+        ? snippet.slice(pos - start)
+        : snippet;
+  const next = body
+    .slice(length)
+    .search(/。(?:[一二三四五六七八九十]+、|第[一二三四五六七八九十]+节)/);
+  return (next >= 0 ? body.slice(0, length + next + 1) : body).replace(
+    /。(?:(?:如何|怎样|为什么)[^。]{3,32}[。?]?)$/,
+    "。",
+  );
+}
+
+// 比较每一次出现，避免页首罗列、学习目标、导读盖过后面的完整定义和小节。
+export function passage(
+  text: string,
+  term: string,
+  action = false,
+  next = "",
+  causes = false,
+) {
+  let best = -Infinity,
+    offset = -1,
+    continued = false,
+    strong = false;
+  for (
+    let i = text.indexOf(term);
+    i >= 0;
+    i = text.indexOf(term, i + term.length)
+  ) {
+    const left = text.slice(Math.max(0, i - 24), i);
+    const tail = text.slice(i + term.length);
+    const right = tail.slice(0, 64);
+    const heading =
+      /(?:第[一二三四五六七八九十\d]+节|[一二三四五六七八九十]+、)[^。！？,;]{0,14}$/.test(
+        left,
+      );
+    const explains =
+      /^(?:,?(?:就)?是(?:指|要|以|在|由|对|把|一|指的)?|指的是|即|意味着|包括|要求|就是指|为指|总目标是)/.test(
+        right,
+      );
+    const measures = /^,?(?:就?要|必须|应当|需|关键|首先|可以|应|可通过)/.test(
+      right,
+    );
+    const after = tail.length < 95 ? next.slice(0, 220) : "";
+    const detail = !!after && !/^[。!?]$/.test(tail) && !/[。!?]$/.test(tail);
+    const list = /[、]$/.test(left) || /^、/.test(right);
+    const prominent =
+      /(?:如何|怎样)$/.test(left) ||
+      /(?:^|[。!?)])(?:如何|怎样|推动|推进|加快|坚持|贯彻|加强|落实|实现|建设|促进)?$/.test(
+        left,
+      );
+    const causal =
+      causes &&
+      /因为|原因|决定了|之所以|由于|取决于/.test(left + tail.slice(0, 100));
+    const defines =
+      /^(?:具有.{0,8}(?:内涵|含义|特征)|是指|就是指|是一个|的定义|(?:,?是).{1,28}的产物)/.test(
+        right,
+      );
+    const repeated = explains && tail.slice(0, 165).includes(term + "是");
+    const score =
+      (causal ? 26 : 0) +
+      (defines && !action ? 17 : 0) +
+      (repeated ? 8 : 0) +
+      (heading ? 13 : 0) +
+      (explains ? (action ? 3 : 8) : 0) +
+      (measures ? (action ? 15 : 6) : 0) +
+      (/^[。:]/.test(right) ? 3 : 0) +
+      (/(?:^|、)[^。]{1,14}等$/.test(left) ? 3 : 0) +
+      (detail && (measures || prominent) ? 6 : 0) +
+      (prominent ? 3 : 0) +
+      (text.indexOf(term, i + term.length) >= 0 ? 2 : 0) -
+      (list ? 4 : 0) -
+      (/学习要点|学习目标/.test(text.slice(0, 60)) ? 9 : 0) -
+      (/^[?？]/.test(right) ? 9 : 0);
+    if (score > best) {
+      best = score;
+      offset = i;
+      continued = detail && (measures || prominent);
+      strong =
+        heading || measures || explains || continued || causal || defines;
+    }
+  }
+  return { score: best, offset, continued, strong };
+}
+
+// 只将近似表述用于候选召回，保留首尾与不同数值、否定和极性，组合概念不可截半命中。
+export function closePhrase(query: string, text: string) {
+  if (!/^[\p{Script=Han}]{7,55}$/u.test(query) || /与|和|以及|及其/.test(query))
+    return;
+  // “甲的乙”有时写作“甲的……是乙”。要求两端均是长词且在同一短句内。
+  const pair = query.match(/^([\p{Script=Han}]{4,})的([\p{Script=Han}]{4,})$/u);
+  if (pair) {
+    const phrase = text.match(
+      new RegExp(pair[1] + "的[\\p{Script=Han}]{2,10},?是" + pair[2], "u"),
+    );
+    if (phrase) return phrase[0];
+  }
+  const head = query.slice(0, 2),
+    tail = query.slice(-2);
+  for (let i = text.indexOf(head); i >= 0; i = text.indexOf(head, i + 1)) {
+    const stop = text.indexOf(tail, i + 3);
+    if (stop < 0 || stop - i > query.length + 4) continue;
+    const phrase = text.slice(i, stop + 2);
+    if (!/^[\p{Script=Han}]+$/u.test(phrase)) continue;
+    // 只忽略有限的一组语法修饰词，不允许近似编辑任意领域名、数字或专业概念。
+    const semantic = (s: string) =>
+      s.replace(
+        /的|领域|(?:广泛|全面|深入|系统)而|推进|深入|积极|有效|全面地|持续|总(?=目标)|必须|就是/g,
+        (m) => (m === "就是" ? "是" : ""),
+      );
+    if (semantic(query) === semantic(phrase)) return phrase;
+  }
+}

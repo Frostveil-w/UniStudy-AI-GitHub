@@ -1,4 +1,12 @@
-import type { Index } from "./retrieval";
+import type { Index, Row } from "./retrieval";
+import {
+  mainText,
+  passage,
+  questionForms,
+  closePhrase,
+  prose,
+  excerptAt,
+} from "./topic-evidence";
 import { pageRoles } from "./page-role";
 import { physicsCards } from "./physics";
 
@@ -111,12 +119,23 @@ function nearTitle(s: string, n: string) {
     }
   return diff === 1;
 }
+type Hit = {
+  row: Row;
+  snippet: string;
+  tier: number;
+  sectionStart: boolean;
+  card: ReturnType<typeof cardFor>;
+  partial?: boolean;
+  nextPage?: number;
+};
 // 每次生成复习地图只清洗一次整本书，命中页始终取自带校准页号的行。
 export function topicSearch(index: Index, roles = pageRoles(index)) {
   const pages = index.rows.flatMap((row) => {
     const role = roles.get(row.pageNumber);
     if (role !== "正文" && role !== "提要" && role !== "拓展") return [];
-    const lines = row.text
+    const source = role === "正文" ? mainText(row) : row.text;
+    if (!source) return [];
+    const lines = source
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean);
@@ -133,12 +152,14 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         lines,
         titles,
         sections,
-        text: fold(row.text),
+        text: fold(source),
+        body: prose(source),
         tier: role === "正文" ? 0 : role === "拓展" ? 1 : 2,
       },
     ];
   });
-  function find(name: string) {
+  const byPage = new Map(pages.map((p) => [p.row.pageNumber, p]));
+  function find(name: string): Hit | undefined {
     if (!name || name.length < 2) return;
     const card = cardFor(name);
     const root = card?.title ?? name;
@@ -213,6 +234,10 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         });
       const score =
         (sectionStart ? 14 : 0) +
+        (direct && page.sections.includes(direct) ? 18 : 0) +
+        (direct && /^[\p{Script=Han}]{3,}$/u.test(direct)
+          ? passage(text, direct).score
+          : 0) +
         (direct === name ? 10 : direct ? 9 : anchors.length > 1 ? 8 : 3) +
         (anchors.some((t) => row.chapter.includes(t)) ? 4 : 0) +
         (7 * headingCount) / anchors.length +
@@ -284,7 +309,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
     }
     return hit;
   }
-  return (query: string) => {
+  function original(query: string) {
     const name = cleaned(query) || fold(query);
     const match = find(name);
     const exact = match && { ...match, concept: name };
@@ -294,5 +319,136 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
     const fallback = find(core);
     if (!fallback || (exact && exact.tier <= fallback.tier)) return exact;
     return { ...fallback, concept: core };
+  }
+
+  // 短公式、组合条件仍走严格匹配。中文问句再比较教材原词、规范别名和相邻正文。
+  function lookup(query: string) {
+    const exact = original(query);
+    if (
+      exact?.card ||
+      exact?.sectionStart ||
+      /动量/.test(query) ||
+      !/[\p{Script=Han}]{4}/u.test(query) ||
+      /[=+^$\\]/.test(query)
+    )
+      return exact;
+    const { forms, name, stem, narrower, compound, action, causes } =
+      questionForms(query);
+    let best = -Infinity;
+    let match: (Hit & { concept: string }) | undefined;
+    for (const p of pages) {
+      if (p.tier !== 0) continue;
+      const n = byPage.get(p.row.pageNumber + 1);
+      const next =
+        n?.tier === 0 &&
+        n.row.chapter === p.row.chapter &&
+        !/^第[一二三四五六七八九十\d]+章.*学习要点/.test(n.body)
+          ? n
+          : undefined;
+      for (const form of forms) {
+        if (form.length < 4 || p.body === form) continue;
+        if (p.sections.includes(fold(form)) && exact?.row === p.row)
+          return exact;
+        const direct = p.body.includes(form);
+        const bridge = !/[。!?]$/.test(p.body);
+        if (
+          !direct &&
+          bridge &&
+          next &&
+          !/^[第章节]/.test(next.body) &&
+          best < 13
+        ) {
+          const at = (
+            p.body.slice(1 - form.length) + next.body.slice(0, form.length - 1)
+          ).indexOf(form);
+          if (at >= 0) {
+            const combined = p.body + next.body.slice(0, 170);
+            best = 13;
+            match = {
+              row: p.row,
+              snippet: excerptAt(
+                combined,
+                Math.max(0, p.body.length + 1 - form.length) + at,
+                form.length,
+              ),
+              tier: 0,
+              sectionStart: false,
+              card: undefined,
+              concept: fold(form),
+              nextPage: next.row.pageNumber,
+              partial: compound,
+            };
+          }
+        }
+        const term = direct ? form : closePhrase(form, p.body);
+        if (!term) continue;
+        const info = passage(p.body, term, action, next?.body, causes);
+        if (info.offset < 0) continue;
+        const weak =
+          form === narrower ||
+          (form !== name &&
+            form !== stem &&
+            name.endsWith(form) &&
+            !info.strong);
+        const score =
+          info.score +
+          (form === name ? (name !== stem && info.strong ? 21 : 5) : 0) +
+          (!direct && term.includes(",是") ? 15 : 0) +
+          (direct ? 2 : 0) +
+          (term.length >= 7 ? 2 : 0) -
+          (weak ? 3 : 0);
+        if (score <= best) continue;
+        best = score;
+        const prev = byPage.get(p.row.pageNumber - 1);
+        const fromPrevious =
+          prev?.tier === 0 &&
+          prev.row.chapter === p.row.chapter &&
+          info.offset < 8 &&
+          p.body.slice(0, info.offset).endsWith("等") &&
+          /[、,]$/.test(prev.body);
+        let snippet = fromPrevious
+          ? excerptAt(
+              prev.body + p.body,
+              prev.body.length + info.offset,
+              term.length,
+            )
+          : excerptAt(p.body, info.offset, term.length);
+        if (info.continued && next) snippet += excerptAt(next.body, 0, 0);
+        match = {
+          row: p.row,
+          snippet,
+          card: undefined,
+          tier: 0,
+          concept: fold(form),
+          sectionStart: info.strong && score >= 14,
+          partial:
+            (compound && form !== name) ||
+            weak ||
+            (!direct && !info.strong) ||
+            (action && form !== name && !info.strong),
+          nextPage: info.continued
+            ? next?.row.pageNumber
+            : fromPrevious
+              ? prev?.row.pageNumber
+              : undefined,
+        };
+      }
+    }
+    if (!match) return exact;
+    if (
+      exact?.tier === 0 &&
+      best < 12 &&
+      !match.snippet.includes("。") &&
+      !match.nextPage &&
+      !match.partial &&
+      !match.sectionStart
+    )
+      return exact;
+    return match;
+  }
+  const cache = new Map<string, ReturnType<typeof lookup>>();
+  return (q: string) => {
+    if (!cache.has(q)) cache.set(q, lookup(q));
+    return cache.get(q);
   };
 }
