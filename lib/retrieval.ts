@@ -9,6 +9,8 @@ import type { Answer } from "./schema";
 export type Row = {
   pageNumber: number;
   chapter: string;
+  // 无目录时用首行作为显示标题，不能拿它判断相邻两页是否换章。
+  chapterFallback?: boolean;
   page_number: number;
   text: string;
 };
@@ -101,6 +103,7 @@ export async function extract(
       rows.push({
         pageNumber: n,
         chapter: chapter || text.split("\n")[0].slice(0, 26) || "教材正文",
+        chapterFallback: !chapter,
         page_number: n - offset,
         text,
       });

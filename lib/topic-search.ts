@@ -1,11 +1,12 @@
 import type { Index, Row } from "./retrieval";
 import {
-  mainText,
+  pageBody,
   passage,
   questionForms,
   closePhrase,
   prose,
   excerptAt,
+  termIndex,
 } from "./topic-evidence";
 import { pageRoles } from "./page-role";
 import { physicsCards } from "./physics";
@@ -133,7 +134,8 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
   const pages = index.rows.flatMap((row) => {
     const role = roles.get(row.pageNumber);
     if (role !== "正文" && role !== "提要" && role !== "拓展") return [];
-    const source = role === "正文" ? mainText(row) : row.text;
+    const { text: source, truncated } =
+      role === "正文" ? pageBody(row) : { text: row.text, truncated: false };
     if (!source) return [];
     const lines = source
       .split("\n")
@@ -154,11 +156,58 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         sections,
         text: fold(source),
         body: prose(source),
+        truncated,
         tier: role === "正文" ? 0 : role === "拓展" ? 1 : 2,
       },
     ];
   });
   const byPage = new Map(pages.map((p) => [p.row.pageNumber, p]));
+  // 只放宽横跨页缝的完整术语匹配，不据此合并段落或推断两个考点同章。
+  // 两个方向共用同一组边界，避免排除了“动量”却没有还原“角动量”。
+  const bridges = new Map<number, (typeof pages)[number]>();
+  const headingStart =
+    /^(?:第[一二三四五六七八九十百零〇\d]+[章节]|chapter\d+|§?\d+\.\d+\p{Script=Han})/iu;
+  for (const p of pages) {
+    const n = byPage.get(p.row.pageNumber + 1);
+    if (
+      !n ||
+      p.tier !== 0 ||
+      n.tier !== 0 ||
+      p.truncated ||
+      /[。!?]$/.test(p.body)
+    )
+      continue;
+    const unknown = p.row.chapterFallback && n.row.chapterFallback;
+    const sameChapter =
+      !p.row.chapterFallback &&
+      !n.row.chapterFallback &&
+      p.row.chapter === n.row.chapter;
+    if (!unknown && !sameChapter) continue;
+    // 跳过明确的新标题；已识别的同章重复页眉可由 pageBody 正常剔除。
+    if (
+      headingStart.test(n.body) ||
+      (unknown && headingStart.test(prose(n.row.text.trim().split("\n", 1)[0])))
+    )
+      continue;
+    bridges.set(p.row.pageNumber, n);
+  }
+  // 上页末字可能就是“角”。保留原文供跨页拼接，只跳过本页首个不完整的动量命中。
+  function indexIn(
+    page: (typeof pages)[number],
+    term: string,
+    text = page.text,
+  ) {
+    if (term.startsWith("动量") && text.startsWith("动量")) {
+      const prev = byPage.get(page.row.pageNumber - 1);
+      if (
+        prev &&
+        bridges.get(prev.row.pageNumber) === page &&
+        prev.body.endsWith("角")
+      )
+        return termIndex(text, term, 1);
+    }
+    return termIndex(text, term);
+  }
   function find(name: string): Hit | undefined {
     if (!name || name.length < 2) return;
     const card = cardFor(name);
@@ -171,11 +220,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
       hit;
     for (const page of pages) {
       const { row, lines, titles, text, tier } = page;
-      // 排除“角动量守恒”对“动量守恒”的子串误命中。
-      const contains = (t: string) =>
-        t.startsWith("动量")
-          ? text.replaceAll("角动量", "").includes(t)
-          : text.includes(t);
+      const contains = (t: string) => indexIn(page, t) >= 0;
       const direct = choices.find(contains);
       let anchors: string[] = [];
       if (direct) anchors = [direct];
@@ -200,7 +245,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         }
       }
       if (!anchors.length) continue;
-      const pos = anchors.map((t) => text.indexOf(t));
+      const pos = anchors.map((t) => indexIn(page, t));
       const headingCount = anchors.filter((t) =>
         titles.some(
           (l) =>
@@ -227,7 +272,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         lines.some((line) => {
           const body = fold(line);
           return (
-            body.includes(direct) &&
+            termIndex(body, direct) >= 0 &&
             body.length >= direct.length + 6 &&
             heading(line) !== direct
           );
@@ -236,7 +281,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         (sectionStart ? 14 : 0) +
         (direct && page.sections.includes(direct) ? 18 : 0) +
         (direct && /^[\p{Script=Han}]{3,}$/u.test(direct)
-          ? passage(text, direct).score
+          ? passage(text, direct, false, "", false, pos[0]).score
           : 0) +
         (direct === name ? 10 : direct ? 9 : anchors.length > 1 ? 8 : 3) +
         (anchors.some((t) => row.chapter.includes(t)) ? 4 : 0) +
@@ -279,15 +324,15 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
           (p) =>
             p.tier === 0 &&
             group.some((term) => {
-              const body = term.startsWith("动量")
-                ? p.text.replaceAll("角动量", "")
-                : p.text;
+              const body = p.text;
+              const first = indexIn(p, term);
+              if (first < 0 || body === term) return false;
+              const second = termIndex(body, term, first + term.length);
               return (
-                body.includes(term) &&
-                body !== term &&
-                (p.titles.includes(term) ||
-                  body.split(term).length >= 4 ||
-                  body.includes(term + "定义为"))
+                p.titles.includes(term) ||
+                (second >= 0 &&
+                  termIndex(body, term, second + term.length) >= 0) ||
+                indexIn(p, term + "定义为") >= 0
               );
             }),
         ),
@@ -301,7 +346,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
       );
       if (first) {
         const at = Math.min(
-          ...groups[0].map((t) => first.text.indexOf(t)).filter((i) => i >= 0),
+          ...groups[0].map((t) => indexIn(first, t)).filter((i) => i >= 0),
         );
         const snippet = first.text.slice(Math.max(0, at - 20), at + 110);
         return { row: first.row, snippet, card, tier: 0, sectionStart: false };
@@ -324,21 +369,17 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
   // 短公式、组合条件仍走严格匹配。中文问句再比较教材原词、规范别名和相邻正文。
   function lookup(query: string) {
     const exact = original(query);
-    if (
-      exact?.card ||
-      exact?.sectionStart ||
-      /动量/.test(query) ||
-      !/[\p{Script=Han}]{4}/u.test(query) ||
-      /[=+^$\\]/.test(query)
-    )
+    if (exact?.card || exact?.sectionStart || /[=+^$\\]/.test(query))
       return exact;
-    const { forms, name, stem, narrower, compound, action, causes } =
+    const { forms, name, alias, stem, narrower, compound, action, causes } =
       questionForms(query);
+    if (!alias && !/[\p{Script=Han}]{4}/u.test(query)) return exact;
     let best = -Infinity;
     let match: (Hit & { concept: string }) | undefined;
     for (const p of pages) {
       if (p.tier !== 0) continue;
       const n = byPage.get(p.row.pageNumber + 1);
+      const bridge = bridges.get(p.row.pageNumber);
       const next =
         n?.tier === 0 &&
         n.row.chapter === p.row.chapter &&
@@ -349,40 +390,46 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         if (form.length < 4 || p.body === form) continue;
         if (p.sections.includes(fold(form)) && exact?.row === p.row)
           return exact;
-        const direct = p.body.includes(form);
-        const bridge = !/[。!?]$/.test(p.body);
-        if (
-          !direct &&
-          bridge &&
-          next &&
-          !/^[第章节]/.test(next.body) &&
-          best < 13
-        ) {
-          const at = (
-            p.body.slice(1 - form.length) + next.body.slice(0, form.length - 1)
-          ).indexOf(form);
+        const atTerm = indexIn(p, form, p.body);
+        const direct = atTerm >= 0;
+        if (!direct && bridge && best < 13) {
+          // 多保留一个前导字核对“角动量”的边界，命中本身必须横跨两页。
+          const left = p.body.slice(-form.length);
+          const at = termIndex(
+            left + bridge.body.slice(0, form.length - 1),
+            form,
+            left.length === form.length ? 1 : 0,
+          );
           if (at >= 0) {
-            const combined = p.body + next.body.slice(0, 170);
+            const combined = p.body + bridge.body.slice(0, 170);
             best = 13;
             match = {
               row: p.row,
               snippet: excerptAt(
                 combined,
-                Math.max(0, p.body.length + 1 - form.length) + at,
+                p.body.length - left.length + at,
                 form.length,
+                true,
               ),
               tier: 0,
               sectionStart: false,
               card: undefined,
               concept: fold(form),
-              nextPage: next.row.pageNumber,
+              nextPage: bridge.row.pageNumber,
               partial: compound,
             };
           }
         }
         const term = direct ? form : closePhrase(form, p.body);
         if (!term) continue;
-        const info = passage(p.body, term, action, next?.body, causes);
+        const info = passage(
+          p.body,
+          term,
+          action,
+          next?.body,
+          causes,
+          direct ? atTerm : indexIn(p, term, p.body),
+        );
         if (info.offset < 0) continue;
         const weak =
           form === narrower ||
@@ -434,7 +481,13 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         };
       }
     }
-    if (!match) return exact;
+    // 去掉问句外壳后仍可复用原有同义词，例如“动量守恒定律”和“动量守恒”。
+    if (!match)
+      return (
+        exact ??
+        (name !== query ? original(name) : undefined) ??
+        (alias ? original(alias) : undefined)
+      );
     if (
       exact?.tier === 0 &&
       best < 12 &&

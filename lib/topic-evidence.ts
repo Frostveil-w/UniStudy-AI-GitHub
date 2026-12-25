@@ -2,34 +2,40 @@ import type { Row } from "./retrieval";
 
 // 页角色只描述整页。混排页须再排除章末栏目，尤其是 OCR 把习题标题粘在页眉末尾时。
 export function mainText(row: Row) {
-  let text = row.text.trim();
-  const lines = text.split(/\r?\n/);
-  if (lines.length > 1 && lines.at(-1)?.trim() === String(row.page_number)) {
-    text = lines.slice(0, -1).join("\n");
-  }
+  return pageBody(row).text;
+}
+
+// 记录正文是否被页内习题或小结截断，避免将截断处误当作物理页末。
+export function pageBody(row: Row) {
+  const lines = row.text.trim().split(/\r?\n/);
+  // 首尾只移除与印刷页码一致的独立行，保留年份、正文数值和公式。
+  const printed = String(row.page_number);
+  if (lines.length > 1 && lines.at(-1)?.trim() === printed) lines.pop();
   // 单独在小节名下排页码的奇数页，重复页眉不属于本页正文。
-  if (
-    /^第.{1,8}节.{1,50}$/.test(lines[0]) &&
-    lines[1]?.trim() === String(row.page_number) &&
-    lines.length > 2
-  )
-    text = lines.slice(2).join("\n");
+  if (/^第.{1,8}节.{1,50}$/.test(lines[0]) && lines[1]?.trim() === printed) {
+    lines.splice(0, 2);
+  } else if (lines.length > 1 && lines[0].trim() === printed) {
+    lines.shift();
+  }
+  let text = lines.join("\n").trim();
   const marker =
     /课后思考(?:题)?|课后习题|本章小结|章末习题|本章习题|(?:^|\n)\s*(?:复习思考题|思考与练习|习题|思考题|练习题)(?=\s|\d|$)/m;
   const cut = text.search(marker);
   if (cut >= 0) text = text.slice(0, cut);
   // 扫描教材常把偶数页的章名和正文连成一行。只去掉能复核的重复章名。
-  const body = text.replace(/^\d{1,4}\s*\n/, "");
   if (
     row.chapter.length >= 4 &&
     /^第.+章/.test(row.chapter) &&
-    body.startsWith(row.chapter) &&
-    body.length > row.chapter.length
+    text.startsWith(row.chapter) &&
+    text.length > row.chapter.length
   ) {
-    text = body.slice(row.chapter.length);
+    text = text.slice(row.chapter.length);
   }
   // 纸书页底引注会打断下页续文，仅清除有出处格式的尾注。
-  return text.replace(/[①-⑳]\s*《[^\n]{1,130}第\s*\d+\s*页。?\s*$/u, "").trim();
+  return {
+    text: text.replace(/[①-⑳]\s*《[^\n]{1,130}第\s*\d+\s*页。?\s*$/u, "").trim(),
+    truncated: cut >= 0,
+  };
 }
 
 // 只接受明确注明的同义表述。录音误写、例子、公式限定不能作为同义词使用。
@@ -38,19 +44,22 @@ export function questionForms(query: string) {
     .normalize("NFKC")
     .replace(/\s/g, "")
     .replace(/[?！!。]+$/, "");
-  const alias = raw.match(
+  // 问句尾部可能在括号之后，也可能在别称之前。保留 raw 用于判断提问意图。
+  const questionEnd = /(?:是什么原因|是什么|有哪些|有何意义)$/;
+  const subject = raw.replace(questionEnd, "");
+  const alias = subject.match(
     /\((?:通常|也|又|规范|标准)?(?:表述为|称为|叫作|称|叫|写作|即|简称|全称为|又称|也称)[:“「"]?([^()”」"]{2,45})[”」"]?\)$/,
   );
   const name = (
     alias
-      ? raw.slice(0, -alias[0].length)
-      : raw.replace(/\(录音(?:作|为|误作)[^()]+\)$/, "")
+      ? subject.slice(0, -alias[0].length)
+      : subject.replace(/\(录音(?:作|为|误作)[^()]+\)$/, "")
   )
     .replace(
       /^(?:请|试)?(?:为什么(?:说|必须|要)?|怎样(?:理解|认识|看待)?|如何(?:理解|认识|看待)?|简述|阐述|说明|论述|分析|谈谈|简要说明)/,
       "",
     )
-    .replace(/(?:是什么|有哪些|有何意义|是什么原因)$/, "");
+    .replace(questionEnd, "");
   const aspect =
     /(?:(?:科学|基本|主要|丰富|重要|重大|实践|贯彻|实施|具体|现实|根本|深刻|核心|基本的)?(?:内涵|要求|意义|举措|措施|途径|原因|作用|内容|路径|做法|方法|要义|策略|对策|表现|特点|原则|价值))/;
   const suffix = name.match(
@@ -78,6 +87,7 @@ export function questionForms(query: string) {
     forms.add(stem.slice(0, -2) + "总目标");
   return {
     forms: [...forms].filter((s) => s.length >= 2),
+    alias: alias?.[1],
     name,
     stem,
     narrower,
@@ -94,7 +104,12 @@ export function prose(text: string) {
     .replace(/[\s\u200b\u00ad]/g, "")
     .replace(/[“”「」‘’]/g, "");
 }
-export function excerptAt(text: string, pos: number, length: number) {
+export function excerptAt(
+  text: string,
+  pos: number,
+  length: number,
+  acrossPages = false,
+) {
   const before = text.slice(0, pos);
   const boundary = Math.max(
     before.lastIndexOf("。"),
@@ -109,7 +124,9 @@ export function excerptAt(text: string, pos: number, length: number) {
     start + Math.max(155, pos - start + length),
   );
   const last = text.lastIndexOf("。", end - 1);
-  const snippet = text.slice(start, last >= pos + length + 14 ? last + 1 : end);
+  // 续页可能紧接另一个跨页术语。命中后已有完整句子时，舍去末尾未完的半句。
+  const minimum = pos + length + (acrossPages ? 0 : 14);
+  const snippet = text.slice(start, last >= minimum ? last + 1 : end);
   // 同一标题若紧跟重复的定义，直接保留定义，去掉后续独立问题。
   const term = text.slice(pos, pos + length);
   const body =
@@ -127,6 +144,17 @@ export function excerptAt(text: string, pos: number, length: number) {
   );
 }
 
+// 逐个检查命中位置，避免把“角动量”当成“动量”，也不改变后续摘录的字符偏移。
+export function termIndex(text: string, term: string, from = 0) {
+  let at = text.indexOf(term, from);
+  if (term.startsWith("动量")) {
+    while (at > 0 && text[at - 1] === "角") {
+      at = text.indexOf(term, at + term.length);
+    }
+  }
+  return at;
+}
+
 // 比较每一次出现，避免页首罗列、学习目标、导读盖过后面的完整定义和小节。
 export function passage(
   text: string,
@@ -134,16 +162,13 @@ export function passage(
   action = false,
   next = "",
   causes = false,
+  first = termIndex(text, term),
 ) {
   let best = -Infinity,
     offset = -1,
     continued = false,
     strong = false;
-  for (
-    let i = text.indexOf(term);
-    i >= 0;
-    i = text.indexOf(term, i + term.length)
-  ) {
+  for (let i = first; i >= 0; i = termIndex(text, term, i + term.length)) {
     const left = text.slice(Math.max(0, i - 24), i);
     const tail = text.slice(i + term.length);
     const right = tail.slice(0, 64);
@@ -185,7 +210,7 @@ export function passage(
       (/(?:^|、)[^。]{1,14}等$/.test(left) ? 3 : 0) +
       (detail && (measures || prominent) ? 6 : 0) +
       (prominent ? 3 : 0) +
-      (text.indexOf(term, i + term.length) >= 0 ? 2 : 0) -
+      (termIndex(text, term, i + term.length) >= 0 ? 2 : 0) -
       (list ? 4 : 0) -
       (/学习要点|学习目标/.test(text.slice(0, 60)) ? 9 : 0) -
       (/^[?？]/.test(right) ? 9 : 0);

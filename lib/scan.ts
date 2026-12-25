@@ -97,7 +97,10 @@ async function outlines(
   let title = "";
   for (const row of index.rows) {
     title = titles.get(row.pageNumber) ?? title;
-    if (title) row.chapter = title;
+    if (title) {
+      row.chapter = title;
+      row.chapterFallback = false;
+    }
   }
 }
 // 重复出现的物理页与印刷页差值才作为建议，避免误把年份、公式编号当作页码。
