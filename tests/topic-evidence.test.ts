@@ -5,6 +5,7 @@ import { buildMap, buildCheatSheet } from "../lib/outline";
 import { ReviewMap } from "../lib/study";
 import { mainText, questionForms } from "../lib/topic-evidence";
 import { topicSearch } from "../lib/topic-search";
+import { pageRoles } from "../lib/page-role";
 import { extract, type Index } from "../lib/retrieval";
 
 // 合成异学科教材片段，不依赖个人教材、账号或固定页号。
@@ -208,6 +209,59 @@ test("问句后缀不遮住括号别称，主名和别称都可定位，保留�
   assert.equal(short("压力强度（以压强为例）是什么？"), undefined);
 });
 
+test("扩展问句保留主术语与六种别称，主名和别名均能定位", () => {
+  const primary = topicSearch(book("价格敏感度描述需求对价格变化的反应。"));
+  const alternate = topicSearch(book("价格弹性用于衡量价格变化对需求的影响。"));
+  for (const marker of ["又称", "也称", "亦称", "又叫", "简称", "又称作"]) {
+    for (const ending of [
+      "有哪些特点",
+      "的特点有哪些",
+      "的主要作用是什么",
+      "有什么意义",
+      "有何作用",
+      "有哪些主要表现",
+    ]) {
+      const query = "价格敏感度（" + marker + "价格弹性）" + ending + "？";
+      const parsed = questionForms(query);
+      assert.equal(parsed.name, "价格敏感度", query);
+      assert.equal(parsed.alias, "价格弹性", query);
+      assert.deepEqual(parsed.forms, ["价格敏感度", "价格弹性"], query);
+      assert.equal(primary(query)?.row.pageNumber, 8, query);
+      assert.equal(alternate(query)?.row.pageNumber, 8, query);
+    }
+  }
+});
+
+test("问句外壳不吞术语词尾，短别称与举例、限定括号分开处理", () => {
+  const search = topicSearch(book("压强是单位面积上的压力。"));
+  assert.equal(search("压力强度（又称作压强）有什么意义？")?.row.pageNumber, 8);
+  for (const query of [
+    "压力强度（以压强为例）是什么？",
+    "压力强度（以压强为例）有哪些特点？",
+    "压力强度（仅限压强）有何作用？",
+  ]) {
+    assert.equal(questionForms(query).alias, undefined);
+    assert.ok(!questionForms(query).forms.includes("压强"));
+    assert.equal(search(query), undefined);
+  }
+  for (const term of ["光合作用", "相互作用", "统计意义", "气候特点"]) {
+    assert.equal(questionForms(term).name, term);
+    assert.equal(questionForms(term + "是什么？").name, term);
+    const parsed = questionForms(term + "（也称测试术语）有哪些特点？");
+    assert.equal(parsed.name, term);
+  }
+});
+
+test("动量重复加分只计独立命中，角动量不能改变排序", () => {
+  // 第一页凭等号领先 1 分，第二页只有真的重复才应凭 2 分反超。
+  const rank = (second: string) =>
+    topicSearch(book("碰撞前动量满足 p=mv。", second))("动量")?.row.pageNumber;
+  assert.equal(rank("本节比较动量和角动量。"), 8);
+  assert.equal(rank("本节比较角动量和动量。"), 8);
+  assert.equal(rank("本节比较初动量和末动量。"), 9);
+  assert.equal(rank("先讨论动量和角动量，再测动量。"), 9);
+});
+
 test("动量问句复用术语检索，仍能区分动量和角动量", async () => {
   const questions = ["如何理解动量守恒定律", "角动量守恒定律是什么？"];
   const angular = "角动量守恒定律适用于合外力矩为零的系统。";
@@ -364,6 +418,46 @@ test("无章名不放宽跨页边界，也不把相邻的完整段落当续文",
   assert.equal(topicSearch(repeated)(query)?.nextPage, 9);
 });
 
+test("小数倍数和计时正文允许跨页，编号标题阻断跨页", () => {
+  for (const value of ["3.5倍", "2.4秒后", "10.25厘米", "０．５毫秒后"]) {
+    const query = "观测记录显示" + value;
+    const search = topicSearch(
+      untitled("重复实验的观测记录显示", value + "达到阈值。"),
+    );
+    const hit = search(query);
+    assert.equal(hit?.row.pageNumber, 8, value);
+    assert.equal(hit?.nextPage, 9, value);
+    assert.ok(hit?.snippet.includes(query.normalize("NFKC")));
+  }
+  // 用两页拼出的原词探测边界，若丢掉标题保护就会命中。
+  for (const title of [
+    "3.2 动量守恒定律",
+    "3.2动量守恒定律",
+    "3.2天体运动",
+    "3.2倍角公式",
+    "§3.2 动量",
+    "第3节 动量守恒定律",
+    "Chapter 2 动量",
+  ]) {
+    const search = topicSearch(
+      untitled("上页实验记录", title + "\n此处开始新的内容。"),
+    );
+    assert.equal(search("上页实验记录" + title), undefined, title);
+  }
+});
+
+test("整页仅有印刷页码时清空，保留其他单行数值和页码旁的正文", () => {
+  const row = { pageNumber: 49, page_number: 42, chapter: "第三章" };
+  const clean = (text: string) => mainText({ ...row, text });
+  assert.equal(clean("42"), "");
+  assert.equal(clean(" \r\n42  \n"), "");
+  assert.equal(clean("42\n42"), "");
+  assert.equal(clean("49"), "49");
+  assert.equal(clean("2024"), "2024");
+  assert.equal(clean("42倍"), "42倍");
+  assert.equal(clean("42\n正文\n42"), "正文");
+});
+
 test("小节页眉和页脚同时去除，单独的前导页码以校准后的印刷页为准", () => {
   const row = { pageNumber: 49, page_number: 42, chapter: "第三章 水文学" };
   const clean = (text: string) => mainText({ ...row, text });
@@ -372,4 +466,77 @@ test("小节页眉和页脚同时去除，单独的前导页码以校准后的�
   assert.equal(clean("42\n第三章 水文学上接前页\n42"), "上接前页");
   assert.equal(clean("2024\n观测记录\n49"), "2024\n观测记录\n49");
   assert.equal(clean("流量\n42\n单位"), "流量\n42\n单位");
+});
+
+test("单位开头的节名仍是标题，不能和上一页末句拼成考点", async () => {
+  for (const title of [
+    "3.4 米制单位", "3.4米制单位", "4.7 伏安特性", "2.5 倍角公式",
+    "2.5安全用电", "2.1 安培力", "3.1 牛顿第二定律",
+  ]) {
+    const index = untitled("附录中另有单位说明", title + "\n本节讨论测量规范。");
+    assert.equal(topicSearch(index)("单位说明" + title), undefined, title);
+    const { topics } = await run(title, index);
+    assert.equal(topics[0].topic_name, title.slice(3).trim());
+  }
+});
+
+test("提纲与速查表保留行首倍率，不同数值不能共用同一出处", async () => {
+  const queries = ["3.5倍光学放大", "2.0倍光学放大", "使用3.5倍光学放大", "使用2.0倍光学放大"];
+  const map = await run(queries.join("\n"), book("微距摄影使用2.0倍光学放大进行采样。"));
+  assert.deepEqual(map.topics.map(t => t.topic_name), queries);
+  assert.deepEqual(map.topics.map(t => t.pdf_page), [null, 8, null, 8]);
+  const sheet = await buildCheatSheet({ ...map, sections: [] }, demo);
+  assert.equal(sheet.items.find(t => t.id === 1)?.chapter, "待核对");
+  assert.equal(topicSearch(book("使用13.5倍光学放大。"))(queries[0]), undefined);
+  assert.equal(topicSearch(book("降至-2.5摄氏度。"))("2.5摄氏度"), undefined);
+});
+
+test("数字开头的物理量和列表编号分开处理，保留负号、百分数和单位", async () => {
+  const names = ["1.8伏阈值", "4.2 千瓦负荷", "2.5 V 电源", "0.8%溶液", "-2.5摄氏度"];
+  const map = await run(
+    [...names, "3.2动量守恒", "3.2.1 光学", "1. 2.5倍增益", "４．２ 罗尔定理"].join("\n"),
+    book("校准仪表需要参考标准值。"),
+  );
+  assert.deepEqual(map.topics.map(t => t.topic_name), [
+    ...names, "动量守恒", "光学", "2.5倍增益", "罗尔定理",
+  ]);
+});
+
+test("跨页电压、电流和其他计量值可精确续读", () => {
+  const short = topicSearch(untitled("仪表测得电流", "0.45安培，正常。"));
+  assert.equal(short("电流0.45安培")?.nextPage, 9);
+  for (const value of ["1.8伏", "0.45安培", "5.6毫升", "4.2千瓦", "2.5牛顿"]) {
+    const search = topicSearch(untitled("打开负载后，端电压降至", value + "，仪器报警。"));
+    const hit = search("端电压降至" + value);
+    assert.equal(hit?.row.pageNumber, 8, value);
+    assert.equal(hit?.nextPage, 9);
+    assert.equal(search("端电压降至9.9伏"), undefined);
+  }
+});
+
+test("别称后的具有哪些特点可检索，同时保留工具等术语末字", () => {
+  const search = topicSearch(book("盐沼植被具有消浪能力，能够减弱入射波。"));
+  for (const end of ["具有哪些特点", "具有什么意义", "具有何种作用"]) {
+    const q = "盐沼减浪（又称消浪能力）" + end + "？";
+    assert.deepEqual(questionForms(q).forms, ["盐沼减浪", "消浪能力"]);
+    assert.equal(search(q)?.row.pageNumber, 8);
+  }
+  assert.equal(questionForms("测量工具有哪些特点？").name, "测量工具");
+  assert.equal(search("人工设施（以消浪能力为例）具有哪些特点？"), undefined);
+});
+
+test("随堂练习整页排除，混排只保留栏目之前的讲解", async () => {
+  const index = untitled(
+    "随堂练习\n如何核对方向？",
+    "随堂练习：请计算滑动距离。",
+    "相位差表示两个振动的相位之差。\n随堂练习\n试求水平分量。",
+    "随堂练习的设计应与课程目标一致。",
+  );
+  const roles = pageRoles(index);
+  assert.deepEqual([...roles.values()], ["习题", "习题", "正文", "正文"]);
+  const map = await run("随堂练习\n如何核对方向\n滑动距离\n水平分量\n相位差\n课程目标", index);
+  assert.deepEqual(map.topics.map(t => t.pdf_page), [11, null, null, null, 10, 11]);
+  assert.doesNotMatch(map.topics[4].core_summary, /随堂练习|水平分量/);
+  const only = topicSearch(untitled("随堂练习\n如何核对方向？"));
+  assert.equal(only("随堂练习"), undefined);
 });

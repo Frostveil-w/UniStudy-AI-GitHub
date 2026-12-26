@@ -3,7 +3,7 @@ import { Importance, PageNumber, ReviewMap } from "./study";
 import type { Index } from "./retrieval";
 import { pageRoles, type PageRole } from "./page-role";
 import { topicConcept, topicSearch } from "./topic-search";
-import { mainText, questionForms } from "./topic-evidence";
+import { mainText, questionForms, startsWithQuantity } from "./topic-evidence";
 import { ModelOutputError, structured } from "./ai";
 import { Failure } from "./http";
 import type { Connection } from "./session";
@@ -100,15 +100,15 @@ function split(text: string): Topic[] {
     !/^\s*(?:\d+|[一二三四五六七八九十]+)[、.．)）]/.test(text) &&
     clean.split("、").every((s) => s.trim().length <= 12);
   for (let line of clean.trim().split(list ? /、+/ : /[\n;；]+/)) {
-    line = line
-      .replace(/\*\*/g, "")
-      .replace(/^[#\s>*•-]+/, "")
+    line = line.replace(/\*\*/g, "").replace(/^(?:[#\s>*•]|-(?!\d+\.\d))+/, "");
+    if (!startsWithQuantity(line)) {
       // 先吞掉完整的章节编号，避免把 3.2.1 中的 2.1 留在考点名里。
-      .replace(
+      line = line.replace(
         /^(?:\d+(?:[.．]\d+)+(?:[.．)）:：]|\s+|(?=[\p{Script=Han}【]))|\d+[.．)）](?!\d))\s*/u,
         "",
-      )
-      .trim();
+      );
+    }
+    line = line.trim();
     if (!line || /^(?:期末)?(?:复习提纲|复习重点|考试大纲)[：:]?$/.test(line))
       continue;
     const importance = /高频|必考|【核心】/.test(line)

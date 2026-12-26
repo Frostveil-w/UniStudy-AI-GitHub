@@ -7,6 +7,7 @@ import {
   prose,
   excerptAt,
   termIndex,
+  startsWithQuantity,
 } from "./topic-evidence";
 import { pageRoles } from "./page-role";
 import { physicsCards } from "./physics";
@@ -67,6 +68,7 @@ function cardFor(name: string) {
   );
 }
 function heading(s: string) {
+  if (startsWithQuantity(s)) return fold(s);
   return fold(s).replace(
     /^(?:第[一二三四五六七八九十百零\d]+[章节]|§?\d+(?:[.,]\d+)*[、.:]?|应用举例)/,
     "",
@@ -144,7 +146,8 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
     // 连续页的页眉可能只重复标题。另需正文段落出现同一概念，确认该页确有讲解。
     const sections = lines
       .filter((l) =>
-        /^(?:§?\d+[.,]\d+|第[一二三四五六七八九十百零\d]+节)/.test(fold(l)),
+        /^(?:§?\d+[.,]\d+|第[一二三四五六七八九十百零\d]+节)/.test(fold(l)) &&
+        !startsWithQuantity(l),
       )
       .map(heading);
     const titles = lines.filter((l) => l.length <= 65).map(heading);
@@ -165,8 +168,10 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
   // 只放宽横跨页缝的完整术语匹配，不据此合并段落或推断两个考点同章。
   // 两个方向共用同一组边界，避免排除了“动量”却没有还原“角动量”。
   const bridges = new Map<number, (typeof pages)[number]>();
-  const headingStart =
-    /^(?:第[一二三四五六七八九十百零〇\d]+[章节]|chapter\d+|§?\d+\.\d+\p{Script=Han})/iu;
+  // § 是明确的节号；裸小数紧跟倍数、时间或计量单位时，优先按正文处理。
+  const headingStart = (text: string) =>
+    /^(?:第[一二三四五六七八九十百零〇\d]+[章节]|chapter\d+|§\d+\.\d+|\d+\.\d+\p{Script=Han})/iu.test(text) &&
+    !startsWithQuantity(text);
   for (const p of pages) {
     const n = byPage.get(p.row.pageNumber + 1);
     if (
@@ -185,8 +190,8 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
     if (!unknown && !sameChapter) continue;
     // 跳过明确的新标题；已识别的同章重复页眉可由 pageBody 正常剔除。
     if (
-      headingStart.test(n.body) ||
-      (unknown && headingStart.test(prose(n.row.text.trim().split("\n", 1)[0])))
+      headingStart(n.body) ||
+      (unknown && headingStart(prose(n.row.text.trim().split("\n", 1)[0])))
     )
       continue;
     bridges.set(p.row.pageNumber, n);
@@ -289,7 +294,7 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
         related * 3.5 +
         (defines ? 7 : 0) +
         (text.includes("=") ? 1 : 0) +
-        (direct && text.lastIndexOf(direct) !== pos[0] ? 2 : 0) -
+        (direct && termIndex(text, direct, pos[0] + direct.length) >= 0 ? 2 : 0) -
         (Math.max(...pos) - Math.min(...pos) > 400 ? 3 : 0);
       // 分层选择：即使提要同时罗列更多关键词，也不能挤掉已核实的正文。
       if (
@@ -373,7 +378,10 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
       return exact;
     const { forms, name, alias, stem, narrower, compound, action, causes } =
       questionForms(query);
-    if (!alias && !/[\p{Script=Han}]{4}/u.test(query)) return exact;
+    // “电流0.45安培”这样的短语也可能在量值之前换页。
+    const quantity = name.match(/\d+\.\d+.*$/)?.[0];
+    if (!alias && !/\p{Script=Han}{4}/u.test(query) &&
+        !(quantity && startsWithQuantity(quantity))) return exact;
     let best = -Infinity;
     let match: (Hit & { concept: string }) | undefined;
     for (const p of pages) {

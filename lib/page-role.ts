@@ -36,7 +36,14 @@ export function pageRoles(index: Index) {
         l,
       ),
     );
-    const exercise = labels.some((l) =>
+    // 随堂练习在讲解之后出现时，由 pageBody 只截掉练习部分。
+    const practice = headers.findIndex((l) =>
+      /^(?:\d{1,4})?【?随堂练习题?】?(?:[:：]|\d|$)/.test(l),
+    );
+    const practicePage = practice >= 0 && headers.slice(0, practice).every(
+      (line) => /^\d+$/.test(line) || /^第.{1,8}[章节]/.test(line),
+    );
+    const exercise = practicePage || labels.some((l) =>
       /^(?:\d{1,4})?(?:本章|章末|课后|复习)?(?:习题|思考题|练习题?|复习题|复习思考题|自测题|思考与练习|exercises?)(?:[:：]|\d|$)/i.test(
         l.replaceAll("題", "题"),
       ),

@@ -1,5 +1,22 @@
 import type { Row } from "./retrieval";
 
+// 提纲去编号和正文跨页必须使用同一规则。只看单个小数之后的单位，
+// 不能把“米制单位”“伏安特性”等节名的第一个字当成物理量。
+export function startsWithQuantity(line: string) {
+  const value = line.normalize("NFKC").trimStart();
+  const number = /^[+-]?\d+\.\d+(?!\d|\.\d)\s*/.exec(value);
+  if (!number) return false;
+  const rest = value.slice(number[0].length);
+  if (/^(?:米制|米氏|倍角|秒表|伏安|伏打|安培(?:力|定律|环路)|牛顿(?:第|运动)|瓦特表)/.test(rest))
+    return false;
+  if (/^(?:倍|毫?秒|分钟|小时|天[前后内]|公里|公斤|摄氏度|[%‰°])/.test(rest))
+    return true;
+  if (/^[μumckMG]?(?:V|A|W|Hz|Pa|J|N|F|Ω|m|s|g|L)(?![a-zA-Z])/.test(rest))
+    return true;
+  // “安”也常是“安全”“安装”等节名的首字，缩写只认明确的单位边界。
+  return /^(?:微|毫|厘|分|千|兆)?(?:米|克|升|伏特?|安培|安(?=$|[\s，。,:：；、的时后电])|瓦特?|欧姆|赫兹|牛顿|焦耳|帕斯卡)/.test(rest);
+}
+
 // 页角色只描述整页。混排页须再排除章末栏目，尤其是 OCR 把习题标题粘在页眉末尾时。
 export function mainText(row: Row) {
   return pageBody(row).text;
@@ -10,16 +27,16 @@ export function pageBody(row: Row) {
   const lines = row.text.trim().split(/\r?\n/);
   // 首尾只移除与印刷页码一致的独立行，保留年份、正文数值和公式。
   const printed = String(row.page_number);
-  if (lines.length > 1 && lines.at(-1)?.trim() === printed) lines.pop();
+  if (lines.at(-1)?.trim() === printed) lines.pop();
   // 单独在小节名下排页码的奇数页，重复页眉不属于本页正文。
   if (/^第.{1,8}节.{1,50}$/.test(lines[0]) && lines[1]?.trim() === printed) {
     lines.splice(0, 2);
-  } else if (lines.length > 1 && lines[0].trim() === printed) {
+  } else if (lines[0]?.trim() === printed) {
     lines.shift();
   }
   let text = lines.join("\n").trim();
   const marker =
-    /课后思考(?:题)?|课后习题|本章小结|章末习题|本章习题|(?:^|\n)\s*(?:复习思考题|思考与练习|习题|思考题|练习题)(?=\s|\d|$)/m;
+    /课后思考(?:题)?|课后习题|本章小结|章末习题|本章习题|(?:^|\n)\s*(?:【?随堂练习题?】?(?=\s|[:：]|\d|$)|(?:复习思考题|思考与练习|习题|思考题|练习题)(?=\s|\d|$))/m;
   const cut = text.search(marker);
   if (cut >= 0) text = text.slice(0, cut);
   // 扫描教材常把偶数页的章名和正文连成一行。只去掉能复核的重复章名。
@@ -44,11 +61,17 @@ export function questionForms(query: string) {
     .normalize("NFKC")
     .replace(/\s/g, "")
     .replace(/[?！!。]+$/, "");
-  // 问句尾部可能在括号之后，也可能在别称之前。保留 raw 用于判断提问意图。
-  const questionEnd = /(?:是什么原因|是什么|有哪些|有何意义)$/;
+  // 只连同明确的疑问词去掉提问角度，保留“光合作用”等术语本身的词尾。
+  const aspect =
+    /(?:(?:科学|基本|主要|丰富|重要|重大|实践|贯彻|实施|具体|现实|根本|深刻|核心|基本的)?(?:内涵|要求|意义|举措|措施|途径|原因|作用|内容|路径|做法|方法|要义|策略|对策|表现|特点|原则|价值))/;
+  const questionEnd = new RegExp(
+    "(?:是什么原因|是什么|有哪些" +
+      "|(?:(?<=\\))具)?有(?:何种?|什么|哪些)" + aspect.source +
+      "|(?<=\\))的?" + aspect.source + "(?:有哪些|是什么))$",
+  );
   const subject = raw.replace(questionEnd, "");
   const alias = subject.match(
-    /\((?:通常|也|又|规范|标准)?(?:表述为|称为|叫作|称|叫|写作|即|简称|全称为|又称|也称)[:“「"]?([^()”」"]{2,45})[”」"]?\)$/,
+    /\((?:通常|也|又|亦|规范|标准)?(?:表述为|称为|称作|叫作|称|叫|写作|即|简称|全称为|又称|也称)[:“「"]?([^()”」"]{2,45})[”」"]?\)$/,
   );
   const name = (
     alias
@@ -60,8 +83,6 @@ export function questionForms(query: string) {
       "",
     )
     .replace(questionEnd, "");
-  const aspect =
-    /(?:(?:科学|基本|主要|丰富|重要|重大|实践|贯彻|实施|具体|现实|根本|深刻|核心|基本的)?(?:内涵|要求|意义|举措|措施|途径|原因|作用|内容|路径|做法|方法|要义|策略|对策|表现|特点|原则|价值))/;
   const suffix = name.match(
     new RegExp(
       "的?(" +
@@ -147,6 +168,12 @@ export function excerptAt(
 // 逐个检查命中位置，避免把“角动量”当成“动量”，也不改变后续摘录的字符偏移。
 export function termIndex(text: string, term: string, from = 0) {
   let at = text.indexOf(term, from);
+  // 不把 13.5 倍的尾部当成 3.5 倍。
+  if (/^\d+\.\d/.test(term)) {
+    while (at > 0 && /[\d.−-]/.test(text[at - 1])) {
+      at = text.indexOf(term, at + 1);
+    }
+  }
   if (term.startsWith("动量")) {
     while (at > 0 && text[at - 1] === "角") {
       at = text.indexOf(term, at + term.length);
