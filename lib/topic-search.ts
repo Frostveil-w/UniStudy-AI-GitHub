@@ -8,6 +8,8 @@ import {
   excerptAt,
   termIndex,
   startsWithQuantity,
+  hasStudyDirective,
+  attributeLink,
 } from "./topic-evidence";
 import { pageRoles } from "./page-role";
 import { physicsCards } from "./physics";
@@ -122,6 +124,33 @@ function nearTitle(s: string, n: string) {
     }
   return diff === 1;
 }
+// 分清“水的密度是讨论浮力时的关键参数”和“水的性质需要讨论”。
+// 只在当前分句判断任务指令，不因为后文出现“复习”等词就排除整段。
+function describesProperty(clause: string) {
+  if (/请|参见|见下|有哪些|是什么|有何|有什么/.test(clause)) return false;
+  // 区分主语和谓语中的污染、治理。例如“密度和污染程度有关”讲的是密度。
+  const subject = clause.split(attributeLink, 1)[0].split(/[是为在较很会]/, 1)[0];
+  if (/污染|处理|治理/.test(subject)) return false;
+  // 并列主题仍需检查后半句是否在安排任务。
+  if (/污染|处理|治理|讨论|复习|思考|研究/.test(clause)) {
+    if (/安排在|定于|改为|负责|主持|下周|下节课|交作业/.test(clause)) return false;
+    if (hasStudyDirective(clause)) return false;
+    // “是本次讨论任务”中的系词不能覆盖任务证据。再区分“治理工作”
+    // 本身和“密度与治理工作有关”等明确表达属性关系的句子。
+    const task = /任务|作业|安排|计划|通知|要求|(?:污染|处理|治理)(?:问题|工作)/.exec(clause);
+    if (task) {
+      const rest = clause.slice(task.index + task[0].length);
+      if (!/有关|相关|影响|取决于|参数|依据|基础|重要|作用|决定|变化/.test(rest))
+        return false;
+    }
+    if (/(?:讨论|复习|思考)(?:题|将|后(?!续)|再|时间|于|(?:用时?|耗时|需(?:要|时)?)[一二三四五六七八九十半\d]+(?:分钟|小时|课时)|$)/.test(clause))
+      return false;
+  }
+  if (/(?:性质|特点|用途|特征|作用|意义)$/.test(clause)) return false;
+  return clause.length >= 4 || /^(?:颜色|气味|味道|质地).$/.test(clause) ||
+    /[高低强弱大小快慢好差广多少长短深浅浓淡咸甜酸苦0-9]$/.test(clause);
+}
+
 type Hit = {
   row: Row;
   snippet: string;
@@ -378,6 +407,44 @@ export function topicSearch(index: Index, roles = pageRoles(index)) {
       return exact;
     const { forms, name, alias, stem, narrower, compound, action, causes } =
       questionForms(query);
+    // 仅对“水具有哪些特点”一类完整问句放行单字主语。必须有正文陈述，
+    // 不把“污水在…”“水泵是…”或题目本身当作定义，普通单字搜索仍不放宽。
+    if (!alias && /^\p{Script=Han}$/u.test(name) &&
+        query.replace(/\s/g, "").includes(name + "具有")) {
+      const statement = new RegExp(
+        "(?:^|(?<=[。!?:,;]))" + name +
+        "(在|是|为|能够|可以|属于|具有|的)(?!哪些|什么|何)([^。!?,;:]{2,})(?=。|!|,|;|$)", "g",
+      );
+      function firstStatement(text: string) {
+        for (const hit of text.matchAll(statement)) {
+          if (hit[1] !== "的" || describesProperty(hit[2])) return hit;
+        }
+      }
+      // 页码变化不影响相邻页的页眉比对，不能把普通换行当作句首。
+      const headerKey = (line: string) => prose(line)
+        .replace(/^(?:第?\d+页?)[|·-]?|[|·-]?(?:第?\d+页?)$/g, "");
+      for (const p of pages) {
+        if (p.tier !== 0) continue;
+        let body = p.body;
+        for (let i = 0; i < 2 && i + 1 < p.lines.length; i++) {
+          const line = prose(p.lines[i]);
+          if (line.length > 40 || /[。!?]$/.test(line) || firstStatement(line)) break;
+          const key = headerKey(line);
+          const repeated = key.length >= 2 && [p.row.pageNumber - 1, p.row.pageNumber + 1]
+            .some((n) => headerKey(byPage.get(n)?.lines[i] ?? "") === key);
+          const heading = /^第.{1,8}[章节]|^§\d|^第\d+页|(?:讲义|教材|课程)[/|·]|^.{1,14}讲义$/.test(line);
+          if (!repeated && !heading) break;
+          body = body.slice(line.length);
+        }
+        const hit = firstStatement(body);
+        if (!hit) continue;
+        return {
+          row: p.row, tier: 0, concept: name, card: undefined, sectionStart: false,
+          snippet: excerptAt(body, hit.index, name.length),
+        } satisfies Hit & { concept: string };
+      }
+      return undefined;
+    }
     // “电流0.45安培”这样的短语也可能在量值之前换页。
     const quantity = name.match(/\d+\.\d+.*$/)?.[0];
     if (!alias && !/\p{Script=Han}{4}/u.test(query) &&

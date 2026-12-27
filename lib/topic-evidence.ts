@@ -7,14 +7,40 @@ export function startsWithQuantity(line: string) {
   const number = /^[+-]?\d+\.\d+(?!\d|\.\d)\s*/.exec(value);
   if (!number) return false;
   const rest = value.slice(number[0].length);
-  if (/^(?:米制|米氏|倍角|秒表|伏安|伏打|安培(?:力|定律|环路)|牛顿(?:第|运动)|瓦特表)/.test(rest))
+  if (/^(?:米制|米氏|倍角|秒表(?!示|明)|伏安|伏打|安培环路|牛顿(?:第|运动|冷却)|焦耳热)/.test(rest))
     return false;
   if (/^(?:倍|毫?秒|分钟|小时|天[前后内]|公里|公斤|摄氏度|[%‰°])/.test(rest))
     return true;
   if (/^[μumckMG]?(?:V|A|W|Hz|Pa|J|N|F|Ω|m|s|g|L)(?![a-zA-Z])/.test(rest))
     return true;
-  // “安”也常是“安全”“安装”等节名的首字，缩写只认明确的单位边界。
-  return /^(?:微|毫|厘|分|千|兆)?(?:米|克|升|伏特?|安培|安(?=$|[\s，。,:：；、的时后电])|瓦特?|欧姆|赫兹|牛顿|焦耳|帕斯卡)/.test(rest);
+  // 先取完整单位，再判断后面的词，避免“欧姆定律”回退成“欧”而误判。
+  const unit =
+    /^(微|毫|厘|分|千|兆)?(米|克|升|伏特?|安培|安|瓦特?|欧姆|赫兹|牛顿|焦耳|帕斯卡|焦|帕|欧)/.exec(rest);
+  if (!unit) return false;
+  const [, prefix, name] = unit;
+  const tail = rest.slice(unit[0].length).trimStart();
+  // 区分仪器名和读数后的谓语。“兆欧表示值误差”中的“示值”属于仪表术语。
+  if (/^(?:表(?:示(?!值)|明|现|征|达|述)|计(?:算|入|为|得|作))/.test(tail))
+    return true;
+  if (/^(?:欧姆?|伏特?|安培?|瓦特?|赫兹)$/.test(name) && /^[表计]/.test(tail))
+    return false;
+  // 单字缩写只接受明确的读数边界，避免把“焦点、欧拉、安装”截为单位。
+  if (!prefix && /^[焦帕欧安]$/.test(name))
+    return /^(?:$|[\p{P}\p{S}]|[的时后]|电流|电阻|压力|能量)/u.test(tail);
+  if (name === "安培" && tail.startsWith("力")) return false;
+  return !/^(?:定律|定则|定理|原理|力学|公式|方程|效应|学说)/.test(tail);
+}
+
+// 页首分类和混排截断共用同一行边界。“一”后需有编号标点，避免误截“随堂练习一般……”。
+export function isPracticeHeading(line: string) {
+  if (!line.includes("随")) return false;
+  const label = line.normalize("NFKC").replace(/\u200b/g, "").trim();
+  const heading = /^(?:\d{1,4}\s*)?【?随\s*堂\s*练\s*习题?】?/.exec(label);
+  if (!heading) return false;
+  const suffix = label.slice(heading[0].length).replace(/\s/g, "");
+  // OCR 插入空格不构成标题证据。只认独立标题、明确编号、冒号或题型。
+  return /^(?:$|:|\d|[一二三四五六七八九十百]+[、.]|\([一二三四五六七八九十百\d]+\))/.test(suffix) ||
+    /^(?:单项?|多项?)?(?:选择|判断|填空|计算|简答|问答|思考|综合|应用|论述)题(?:$|[:、(]|\d)/.test(suffix);
 }
 
 // 页角色只描述整页。混排页须再排除章末栏目，尤其是 OCR 把习题标题粘在页眉末尾时。
@@ -34,9 +60,11 @@ export function pageBody(row: Row) {
   } else if (lines[0]?.trim() === printed) {
     lines.shift();
   }
+  const practice = lines.findIndex(isPracticeHeading);
+  if (practice >= 0) lines.length = practice;
   let text = lines.join("\n").trim();
   const marker =
-    /课后思考(?:题)?|课后习题|本章小结|章末习题|本章习题|(?:^|\n)\s*(?:【?随堂练习题?】?(?=\s|[:：]|\d|$)|(?:复习思考题|思考与练习|习题|思考题|练习题)(?=\s|\d|$))/m;
+    /课后思考(?:题)?|课后习题|本章小结|章末习题|本章习题|(?:^|\n)\s*(?:复习思考题|思考与练习|习题|思考题|练习题)(?=\s|\d|$)/m;
   const cut = text.search(marker);
   if (cut >= 0) text = text.slice(0, cut);
   // 扫描教材常把偶数页的章名和正文连成一行。只去掉能复核的重复章名。
@@ -51,8 +79,62 @@ export function pageBody(row: Row) {
   // 纸书页底引注会打断下页续文，仅清除有出处格式的尾注。
   return {
     text: text.replace(/[①-⑳]\s*《[^\n]{1,130}第\s*\d+\s*页。?\s*$/u, "").trim(),
-    truncated: cut >= 0,
+    truncated: practice >= 0 || cut >= 0,
   };
+}
+
+const chineseWords = new Intl.Segmenter("zh", { granularity: "word" });
+
+// 按同一边界分出属性主语及其比较对象，避免把后半句的处理、治理当成主题。
+export const attributeLink = /取决于|依赖于?|根据|伴随|[与和及同跟由随受因]/;
+
+// 按独立词判断指令，避免将“对应、反应、应用”中的“应”当作助动词。
+export function hasStudyDirective(clause: string) {
+  for (const { segment, index } of chineseWords.segment(clause)) {
+    if (!/^(?:应|应当|应该|需|需要|务必|必须|有待)$/.test(segment)) continue;
+    const rest = clause.slice(index + segment.length);
+    // “有待研究”是任务，“与有待处理的污水有关”里它只修饰比较对象。
+    const action = /讨论|复习|思考|研究|治理|处理/.exec(rest);
+    if (!action) continue;
+    // 从第一个动作之后保留整个短语。“处理污水的浓度”“研究讨论的课题”
+    // 都可以有名词或第二个动作夹在动词和“的”之间。
+    const object = rest.slice(action.index + action[0].length);
+    const before = clause.slice(0, index);
+    const participant = /同学|老师|同伴|小组|班级/;
+    if (attributeLink.test(before) && /的.+/.test(object) &&
+        !participant.test(clause) && !/任务|作业|安排|汇报/.test(clause)) continue;
+    // “应与研究进度无关”有明确的比较对象，“应与同学讨论”则是行动要求。
+    const relation = /(?:有关系?|无关|相关|无直接关系)$/.exec(object);
+    if (/^[与和同跟]/.test(rest) && relation && relation.index > 0 && !participant.test(rest))
+      continue;
+    return true;
+  }
+  return false;
+}
+
+// 部分 ICU 词典会把这些名词拆成两个单字，单字主语（光、水等）不能一概补“具”。
+const juNouns = new Set([
+  "夹具", "灯具", "厨具", "渔具", "洁具", "钓具", "检具", "酒具", "磨具",
+  "礼具", "药具", "烟具", "卡具", "治具", "载具", "牙具", "炉具", "钻具",
+  "锁具", "猎具", "画具", "寝具", "机具", "卫具", "餐具", "炊具", "模具",
+]);
+
+// 只比较疑问词之前的两种分词。“有”会让分词器倾向于把“教学用具”切成“教学用/具有”。
+function nounEndsWithJu(stem: string) {
+  if (!stem || stem.endsWith(")") || stem.endsWith("具")) return false;
+  // “器”是常见设备后缀，只有类别修饰语才能将其和“具”连读为器具。
+  if (stem.endsWith("器"))
+    return /(?:^|用|[木铁钢铜]制|实验室?|消防|玻璃|金属|化学|测量|计量|教学|演示|医疗|手术|康复|防护|安全|生活|厨房|清洁|消毒|体育|健身|烹饪|劳动|生产|电工|绝缘|起重)器$/.test(stem);
+  if (/(?:学|艺术|音乐|小说|旅行|演奏|思想|政治)家$/.test(stem)) return false;
+  if (stem.endsWith("机")) return /(?:^|农业|农用|耕作)机$/.test(stem);
+  // ICU 可能把“电动工具”中间两个字合为“动工”。
+  if (stem.endsWith("动工") && stem.length > 2) return true;
+  // 不能为了拼出“家具、器具、工具”而拆开“学家、电器、加工”等已有词。
+  const last = chineseWords.segment(stem).containing(stem.length - 1);
+  if (last && last.segment.length > 1) return false;
+  if (juNouns.has(stem.slice(-1) + "具")) return true;
+  const word = chineseWords.segment(stem + "具").containing(stem.length);
+  return !!word && word.index < stem.length;
 }
 
 // 只接受明确注明的同义表述。录音误写、例子、公式限定不能作为同义词使用。
@@ -66,23 +148,27 @@ export function questionForms(query: string) {
     /(?:(?:科学|基本|主要|丰富|重要|重大|实践|贯彻|实施|具体|现实|根本|深刻|核心|基本的)?(?:内涵|要求|意义|举措|措施|途径|原因|作用|内容|路径|做法|方法|要义|策略|对策|表现|特点|原则|价值))/;
   const questionEnd = new RegExp(
     "(?:是什么原因|是什么|有哪些" +
-      "|(?:(?<=\\))具)?有(?:何种?|什么|哪些)" + aspect.source +
-      "|(?<=\\))的?" + aspect.source + "(?:有哪些|是什么))$",
+      "|具?有(?:何种?|什么|哪些)" + aspect.source +
+      "|(?:的|(?<=\\)))" + aspect.source + "(?:有哪些|是什么))$",
   );
-  const subject = raw.replace(questionEnd, "");
+  function stripQuestion(text: string) {
+    return text.replace(questionEnd, (ending, offset: number) => {
+      return ending.startsWith("具有") && nounEndsWithJu(text.slice(0, offset)) ? "具" : "";
+    });
+  }
+  const subject = stripQuestion(raw);
   const alias = subject.match(
     /\((?:通常|也|又|亦|规范|标准)?(?:表述为|称为|称作|叫作|称|叫|写作|即|简称|全称为|又称|也称)[:“「"]?([^()”」"]{2,45})[”」"]?\)$/,
   );
-  const name = (
-    alias
-      ? subject.slice(0, -alias[0].length)
-      : subject.replace(/\(录音(?:作|为|误作)[^()]+\)$/, "")
-  )
-    .replace(
+  const primary = alias
+    ? subject.slice(0, -alias[0].length)
+    : subject.replace(/\(录音(?:作|为|误作)[^()]+\)$/, "");
+  const name = stripQuestion(
+    primary.replace(
       /^(?:请|试)?(?:为什么(?:说|必须|要)?|怎样(?:理解|认识|看待)?|如何(?:理解|认识|看待)?|简述|阐述|说明|论述|分析|谈谈|简要说明)/,
       "",
-    )
-    .replace(questionEnd, "");
+    ),
+  );
   const suffix = name.match(
     new RegExp(
       "的?(" +

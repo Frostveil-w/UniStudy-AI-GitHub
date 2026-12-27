@@ -1,15 +1,16 @@
 import type { Index } from "./retrieval";
+import { isPracticeHeading } from "./topic-evidence";
 
 export type PageRole = "正文" | "提要" | "习题" | "非正文" | "拓展";
 
 // OCR 常把页码、章名和页眉分成几行。仅将独立标题当作结构标记，避免误判“参见习题 2.3”。
 export function pageRoles(index: Index) {
   const pages = index.rows.map((row) => {
-    const lines = row.text
+    const source = row.text
       .normalize("NFKC")
-      .replace(/[ \t\u200b]/g, "")
       .split(/\r?\n/)
-      .filter(Boolean);
+      .filter((line) => /[^ \t\u200b]/.test(line));
+    const lines = source.map((line) => line.replace(/[ \t\u200b]/g, ""));
     const head = lines.slice(0, 8).join("").slice(0, 100);
     // 正文下方的“思考与练习”仅是页内栏目。只检查页首短行和章标题。
     const headers: string[] = [];
@@ -37,9 +38,7 @@ export function pageRoles(index: Index) {
       ),
     );
     // 随堂练习在讲解之后出现时，由 pageBody 只截掉练习部分。
-    const practice = headers.findIndex((l) =>
-      /^(?:\d{1,4})?【?随堂练习题?】?(?:[:：]|\d|$)/.test(l),
-    );
+    const practice = headers.findIndex((_, i) => isPracticeHeading(source[i]));
     const practicePage = practice >= 0 && headers.slice(0, practice).every(
       (line) => /^\d+$/.test(line) || /^第.{1,8}[章节]/.test(line),
     );

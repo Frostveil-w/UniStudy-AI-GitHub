@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { PDFDocument } from "pdf-lib";
 import { buildMap, buildCheatSheet } from "../lib/outline";
 import { ReviewMap } from "../lib/study";
-import { mainText, questionForms } from "../lib/topic-evidence";
+import { isPracticeHeading, mainText, questionForms, startsWithQuantity } from "../lib/topic-evidence";
 import { topicSearch } from "../lib/topic-search";
 import { pageRoles } from "../lib/page-role";
 import { extract, type Index } from "../lib/retrieval";
@@ -539,4 +539,497 @@ test("随堂练习整页排除，混排只保留栏目之前的讲解", async ()
   assert.doesNotMatch(map.topics[4].core_summary, /随堂练习|水平分量/);
   const only = topicSearch(untitled("随堂练习\n如何核对方向？"));
   assert.equal(only("随堂练习"), undefined);
+});
+
+test("无别称的具有问句去掉整个谓语，保留工具的具及原有问句后缀", () => {
+  const search = topicSearch(book(
+    "植物通过光合作用合成有机物。",
+    "盐沼植被能减缓潮水流速。",
+    "测量工具需要定期校准。",
+  ));
+  for (const ending of ["具有哪些特点", "具有哪些意义", "具有何种作用", "具有什么意义"]) {
+    for (const [term, page] of [["光合作用", 8], ["盐沼植被", 9], ["测量工具", 10]] as const) {
+      const query = term + ending + "？";
+      const parsed = questionForms(query);
+      assert.equal(parsed.name, term, query);
+      assert.ok(parsed.forms.includes(term), query);
+      assert.ok(!parsed.forms.includes(term + "具"), query);
+      assert.equal(search(query)?.row.pageNumber, page, query);
+    }
+  }
+  for (const end of [
+    "有哪些特点", "有哪些", "是什么原因", "有何意义", "有哪些主要表现",
+    "的特点有哪些", "的主要作用是什么",
+  ]) {
+    assert.equal(questionForms("测量工具" + end + "？").name, "测量工具", end);
+  }
+  assert.deepEqual(questionForms("盐沼减浪（又称消浪能力）具有哪些特点？").forms,
+    ["盐沼减浪", "消浪能力"]);
+});
+
+const numberedTitles = [
+  "3.3 焦耳定律", "4.1 欧姆定律", "3.2 安培定则", "3.2 牛顿力学",
+  "3.2 米制单位", "2.5 米氏常数", "3.5 倍角公式", "2.5 伏安特性",
+  "2.5 安培定律", "2.5 牛顿第二定律", "2.5 瓦特表", "5.1 帕斯卡原理",
+];
+const quantities = ["2.5千焦", "2.5千帕", "2.5千欧", "2.5兆欧"];
+
+test("器具和用具的具不被问句吞掉，教材中的近似词不能抢占出处", async () => {
+  const index = book(
+    "教学用房是指学校开展教学活动的场所。消防器材用于预防火灾。",
+    "地球仪、地图和标本均属于教学用具。",
+    "消防器具按用途分区存放。",
+  );
+  const questions = ["教学用具有哪些特点？", "消防器具有哪些特点？"];
+  const { topics } = await run(questions.join("\n"), index);
+  assert.deepEqual(topics.map((t) => t.pdf_page), [9, 10]);
+  const sheet = await buildCheatSheet({ topics, sections: [] }, demo);
+  for (const item of sheet.items)
+    assert.doesNotMatch(item.content, /教学用房|消防器材/);
+  for (const q of questions)
+    assert.equal(topicSearch(book(index.rows[0].text))(q), undefined);
+});
+
+test("具字名词与具有谓语分别处理，保留问句、别称和双具边界", () => {
+  for (const term of [
+    "教学用具", "消防器具", "绘图工具", "实验教具", "机床夹具", "传统农具", "野外炊具",
+  ]) {
+    for (const end of ["有哪些特点", "有什么意义", "有何作用", "具有哪些特点"]) {
+      const q = term + end + "？";
+      assert.equal(questionForms(q).name, term, q);
+    }
+  }
+  for (const term of ["蒸腾作用", "光合作用", "精密仪器", "温度传感器", "电动机"]) {
+    assert.equal(questionForms(term + "具有哪些特点？").name, term);
+  }
+  assert.deepEqual(questionForms("实验器具（又称实验用具）具有何种作用？").forms,
+    ["实验器具", "实验用具"]);
+});
+
+test("单独的具字名词和乐器类名词在地图中保持完整", async () => {
+  const names = ["厨具", "洁具", "灯具", "农具", "乐器", "吹奏乐器"];
+  const queries = names.map((s) => s + (s.endsWith("具") ? "有哪些特点？" : "具有哪些特点？"));
+  const index = book(...names.map((s) => s + "需要定期保养和维护。"));
+  const { topics } = await run(queries.join("\n"), index);
+  assert.deepEqual(queries.map((q) => questionForms(q).name), names);
+  assert.deepEqual(topics.map((t) => t.pdf_page), [8, 9, 10, 11, 12, 13]);
+});
+
+test("短名词不因分词字典缺词变成不可检索的单字，修饰语和双具均保留", async () => {
+  const names = [
+    "检具", "酒具", "磨具", "礼具", "药具", "烟具", "卡具", "治具",
+    "载具", "牙具", "炉具", "工装检具", "陶瓷酒具", "精密治具",
+  ];
+  for (const name of names) {
+    const index = book(name + "需要定期清洁。");
+    for (const end of ["有哪些特点？", "具有何种作用？", "有什么意义？"]) {
+      const q = name + end;
+      assert.deepEqual(questionForms(q).forms, [name], q);
+      assert.equal(topicSearch(index)(q)?.row.pageNumber, 8, q);
+    }
+  }
+  const { topics } = await run("检具有哪些特点？\n酒具有哪些特点？",
+    book("检具需要定期检查。", "酒具需要定期清洁。"));
+  assert.deepEqual(topics.map((t) => t.pdf_page), [8, 9]);
+});
+
+test("计量仪表是小节标题，既不能留下节号也不能和上页误拼", async () => {
+  for (const title of [
+    "9.2 兆欧表的使用", "3.1欧姆表原理", "5.2 毫安表的校准", "6.4伏特表",
+    "9.2 伏特计", "3.6安培计", "2.8 欧姆计", "7.1 瓦特计", "2.6 兆欧表示值误差",
+  ]) {
+    const term = title.slice(3).trim();
+    const index = untitled("参见仪表校准栏目", title + "\n本节介绍" + term + "及注意事项。");
+    assert.equal(startsWithQuantity(title), false, title);
+    const { topics } = await run(title + "\n仪表校准栏目" + title, index);
+    assert.equal(topics[0].topic_name, term);
+    assert.equal(topics[0].pdf_page, 9);
+    assert.equal(topics[1].pdf_page, null, title);
+    assert.equal(topicSearch(index)(term)?.sectionStart, true, title);
+  }
+});
+
+test("具有不拆开前面的完整名词，也不把设备名称改成器具", async () => {
+  const subjects = [
+    "家用电器", "物理学家", "压力容器", "数字滤波器", "空气净化器", "航天器", "信号放大器",
+    "服务器", "航空器", "无线电接收器",
+  ];
+  const index = book(...subjects.map((t) => "本页专门介绍" + t + "的分类。"));
+  const queries = subjects.map((t) => t + "具有哪些特点？");
+  assert.deepEqual(queries.map((q) => questionForms(q).name), subjects);
+  const { topics } = await run(queries.join("\n"), index);
+  assert.deepEqual(topics.map((t) => t.pdf_page), subjects.map((_, i) => i + 8));
+  for (const noun of ["节能灯具", "农业机具", "厨具", "渔具", "玻璃器具", "防护用具"]) {
+    assert.equal(questionForms(noun + "有哪些特点？").name, noun);
+  }
+});
+
+test("设备名、复合工具名和单字主语不因具有的分词歧义改名", async () => {
+  const devices = [
+    "检测器", "高压断路器", "超声波发生器", "热交换器", "遥控器", "检波器",
+    "恒温器", "熔断器", "电阻器", "连接器", "自动控制器", "调制器",
+  ];
+  const tools = ["电动工具", "钢制钻具", "实验器具", "测量器具", "医疗器具"];
+  const terms = [...devices, ...tools];
+  const questions = [
+    ...devices.map((t) => t + "具有哪些特点？"),
+    ...tools.map((t) => t + "有哪些特点？"),
+  ];
+  const index = book(...terms.map((t) => t + "应当按照规程使用。"));
+  assert.deepEqual(questions.map((q) => questionForms(q).name), terms);
+  const { topics } = await run(questions.join("\n"), index);
+  assert.deepEqual(topics.map((t) => t.pdf_page), terms.map((_, i) => i + 8));
+  for (const t of ["光", "水", "铜", "氧", "力"])
+    assert.equal(questionForms(t + "具有哪些特点？").name, t);
+  for (const t of ["科学家", "化学家", "艺术家", "音乐家", "小说家"])
+    assert.equal(questionForms(t + "具有何种作用？").name, t);
+  for (const t of ["现代家具", "实木家具", "医用器具", "金属器具", "实验室器具"])
+    assert.equal(questionForms(t + "有何作用？").name, t);
+});
+
+test("单字主语的具有问句只定位明确陈述，不匹配复合词和随堂练习", async () => {
+  const terms = ["水", "光", "铁", "泵"];
+  const index = book(
+    "污水在沉淀池中静置。水泵是常见设备。灯光在此处偏暗。钢铁是合金。",
+    "水在常温下是液体。",
+    "介质影响传播。光在同种均匀介质中沿直线传播。",
+    "铁在潮湿空气中容易生锈。",
+    "泵是输送流体的机械。",
+  );
+  const questions = terms.map((t) => t + "具有哪些特点？");
+  const { topics } = await run(questions.join("\n"), index);
+  assert.deepEqual(topics.map((t) => t.pdf_page), [9, 10, 11, 12]);
+  const unrelated = topicSearch(book(index.rows[0].text, "随堂练习（一）\n水是液体吗？",
+    "水能是一种可再生能源。光能是能量的一种形式。水具有哪些特点？"));
+  for (const q of questions) assert.equal(unrelated(q), undefined);
+  assert.equal(topicSearch(index)("水"), undefined);
+});
+
+test("单字主语可出现在重复页眉之后，普通断行不能拆开复合词", async () => {
+  const header = "实验室讲义 / 检测与材料\n";
+  const index = untitled(
+    "处理污\n水在环保领域很重要。",
+    header + "水在常温下是液体。", header + "光在同种均匀介质中沿直线传播。",
+  );
+  const { topics } = await run("水具有哪些特点？\n光具有哪些特点？", index);
+  assert.deepEqual(topics.map((t) => t.pdf_page), [9, 10]);
+});
+
+test("重复的首行正文不能作为页眉删除，保留完整句及未加句号的陈述", async () => {
+  for (const line of ["水在常温下是液体。", "水在常温下是液体"]) {
+    const index = untitled(line + "\n水能溶解多种物质。", line + "\n其他说明。");
+    const q = "水具有哪些特点？";
+    const hit = topicSearch(index)(q);
+    assert.equal(hit?.row.pageNumber, 8);
+    assert.ok(hit?.snippet.includes(line));
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8);
+  }
+});
+
+test("单字主语支持逗号分句及属性描述，同时排除复合词中的相同字", async () => {
+  const mention = topicSearch(book("示例，水的污染需要治理。", "水的性质\n请完成讨论。"));
+  assert.equal(mention("水具有哪些特点？"), undefined);
+  for (const text of ["首先，水在常温下是液体。", "水的比热容较大。", "其次, 水的密度随温度改变。"]) {
+    const index = book("污水的处理需要过滤。海水的盐度存在差异。", text);
+    assert.equal(topicSearch(index)("水具有哪些特点？")?.row.pageNumber, 9, text);
+  }
+  const { topics } = await run("铜具有哪些特点？\n铁具有哪些特点？", book(
+    "铜线的连接需要检查，钢铁的性能与含碳量有关。",
+    "铝的密度小；铜的导电性能好。", "例如，铁在潮湿环境中易锈蚀。",
+  ));
+  assert.deepEqual(topics.map((t) => t.pdf_page), [9, 10]);
+});
+
+test("属性陈述不依赖固定形容词或短窗口，讨论任务和污染治理不能抢占定位", async () => {
+  const q = "水具有哪些特点？";
+  const distractors = [
+    "水的污染很严重。", "水的处理很重要。", "水的性质需要讨论。",
+    "水的性质请参见下一章。", "水的污染需要治理。", "污水的处理需要过滤。",
+    "水的物理性质", "水的主要用途：", "水的化学性质有哪些？",
+  ];
+  for (const text of distractors)
+    assert.equal(topicSearch(untitled(text))(q), undefined, text);
+  for (const text of [
+    "水的用途十分广泛。", "水的作用非常重要。", "水的分布十分普遍。",
+    "水的颜色无色透明。", "水的形状不固定。", "水的历史十分悠久。",
+    "水的物理性质包括无色无味。", "水的沸点高。", "水的用途很广。",
+    "水的颜色深。", "水的味道咸。",
+    "水的颜色红。", "水的颜色蓝。", "水的气味臭。",
+    "水的密度通常在标准大气压力且环境温度接近四摄氏度时达到最大值。",
+  ]) {
+    const index = untitled(...distractors, text);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 8 + distractors.length, text);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8 + distractors.length, text);
+  }
+});
+
+test("属性陈述允许提及讨论与复习，排除布置任务和带修饰语的污染问题", async () => {
+  const bad = [
+    "水的严重污染问题值得关注。", "水的净化处理任务安排在下周。",
+    "水的性质讨论安排在下周。", "水的性质复习任务见下表。",
+    "水的用途需要进一步讨论。", "水的用途请同学们分组讨论。",
+  ];
+  const q = "水具有哪些特点？";
+  for (const text of bad) assert.equal(topicSearch(untitled(text))(q), undefined, text);
+  for (const text of [
+    "水的密度是讨论浮力时的关键参数。", "水的温度需要达到100℃才会沸腾。",
+    "水的比热容在讨论热学时很重要。", "水的比热容是复习热学时的重要内容。",
+  ]) {
+    const index = untitled(...bad, text);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 8 + bad.length, text);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8 + bad.length, text);
+  }
+});
+
+test("属性和污染程度之间的关系仍是属性证据，污染问题本身不能抢占出处", async () => {
+  const bad = ["水的污染和治理值得关注。", "水的严重污染问题仍未解决。"];
+  const q = "水具有哪些特点？";
+  assert.equal(topicSearch(untitled(...bad))(q), undefined);
+  for (const text of [
+    "水的密度和污染程度有关。", "水的密度及污染程度有关。",
+    "水的密度同污染程度变化。", "水的密度因污染程度而变化。",
+    "水的密度由污染程度决定。", "水的密度取决于污染程度。",
+    "水的透明度随污染程度变化。", "水的透明度受污染程度影响。",
+  ]) {
+    const index = untitled(...bad, text);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 10, text);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 10, text);
+  }
+});
+
+test("讨论的时间安排与作业指令不作证据，保留学习语境下的知识陈述", async () => {
+  const tasks = [
+    "水的性质讨论将在下周进行。", "水的性质复习将在下周进行。",
+    "水的性质讨论定于周五。", "水的性质需要认真讨论后再回答。",
+    "水的性质由同学们分组讨论后汇报。", "水的性质应先独立思考再回答。",
+  ];
+  const q = "水具有哪些特点？";
+  for (const text of tasks) assert.equal(topicSearch(untitled(text))(q), undefined, text);
+  const index = untitled(...tasks, "水的密度是讨论浮力时的关键参数。");
+  assert.equal((await run(q, index)).topics[0].pdf_page, 8 + tasks.length);
+  assert.equal(topicSearch(untitled("水的比热容在讨论热学时很重要。"))(q)?.row.pageNumber, 8);
+  assert.equal(topicSearch(untitled("水的化学反应是讨论电解时的基础。"))(q)?.row.pageNumber, 8);
+});
+
+test("区分学习场景与课堂指令，排除并列主题中的任务安排", async () => {
+  const tasks = [
+    "水的用途和污染处理安排在下周。", "水的性质及处理任务安排在下周。",
+    "水的性质讨论由老师负责。", "水的性质讨论课在下周。",
+    "水的性质讨论会由班长主持。", "水的净化与治理工作定于明日开展。",
+  ];
+  const q = "水具有哪些特点？";
+  for (const t of tasks) assert.equal(topicSearch(untitled(t))(q), undefined, t);
+  for (const t of [
+    "水的密度是同学们讨论时的关键参数。", "水的比热容是分组讨论时的重要参数。",
+    "水的密度是课后讨论的关键参数。", "水的密度在应用讨论中很重要。",
+    "水的密度在应用研究中很重要。", "水的硬度与相应研究中的测量方法有关。",
+    "水的密度在污染治理工作中很重要。", "水的热容是讨论后续实验的重要参数。",
+    "水的密度是处理问题时的重要参数。", "水的密度与治理工作有关。",
+  ]) {
+    const index = untitled(...tasks, t);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 8 + tasks.length, t);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8 + tasks.length, t);
+  }
+});
+
+test("应字在复合词和研究指令中的边界，以及系词后的任务名词", async () => {
+  const q = "水具有哪些特点？";
+  const tasks = [
+    "水的性质应仔细研究。", "水的性质应重点研究。", "水的性质应研究。",
+    "水的性质是本次讨论任务。", "水的性质是小组讨论任务。",
+    "水的性质是课后复习任务。", "水的性质是同学们讨论的任务。",
+    "水的用途是污染处理任务。", "水的用途与污染处理任务安排明确。",
+    "水的性质与讨论任务安排已确定。", "水的性质是本次研究作业。",
+  ];
+  for (const text of tasks) assert.equal(topicSearch(untitled(text))(q), undefined, text);
+  for (const text of [
+    "水的密度对应讨论中的关键参数。", "水的密度对应复习中的关键参数。",
+    "水的密度在相应讨论中很重要。", "水的化学反应研究对电解实验很重要。",
+    "水的密度与污染治理工作相关。", "水的比热容是处理问题时的依据。",
+    "水的密度是讨论任务中的关键参数。", "水的比热容在复习作业中很重要。",
+    "水的密度与处理任务的效率有关。",
+  ]) {
+    const index = untitled(...tasks, text);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 8 + tasks.length, text);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8 + tasks.length, text);
+  }
+});
+
+test("单字主语兼容双行、带页码和有明确格式的单页页眉，保留换行词界", () => {
+  const q = "水具有哪些特点？";
+  for (const [first, second] of [
+    ["基础知识\n物质结构", "基础知识\n物质结构"],
+    ["实验资料 1", "实验资料 2"],
+    ["第 1 页 | 实验资料", "第 2 页 | 实验资料"],
+    ["第3节 溶剂的性质", "另一节"],
+    ["实验讲义 / 流体力学", "附录"],
+    ["实验室讲义", "附录"],
+  ]) {
+    const hit = topicSearch(untitled(first + "\n水在常温下是液体。", second + "\n冰能融化。"))(q);
+    assert.equal(hit?.row.pageNumber, 8, first);
+    assert.ok(hit?.snippet.startsWith("水在常温下"), first);
+  }
+  assert.equal(topicSearch(untitled("实验讲义 / 流体\n污\n水在池内静置。"))(q), undefined);
+});
+
+test("区分讨论时长、待研究任务和包含应与的关系陈述", async () => {
+  const q = "水具有哪些特点？";
+  const tasks = ["水的性质讨论用十分钟。", "水的性质有待研究。", "水的性质应与同学讨论。"];
+  assert.equal(topicSearch(untitled(...tasks))(q), undefined);
+  for (const text of ["水的密度应与处理时间无关。", "水的密度应与研究进度无关。"]) {
+    const index = untitled(...tasks, text);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 11, text);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 11, text);
+  }
+});
+
+test("有待和需要在定语中保留属性关系，任务和讨论时长仍然排除", async () => {
+  const q = "水具有哪些特点？";
+  const tasks = [
+    "水的性质有待研究。", "水的性质有待进一步研究。", "水的性质应与同学讨论相关。",
+    "水的性质有待尽快研究。", "水的性质有待于研究。", "水的性质有待老师研究。",
+    "水的性质有待研究的问题。", "水的性质应与课堂讨论相关。",
+    "水的性质讨论需十分钟。", "水的性质讨论耗时十分钟。", "水的性质讨论需要半小时。",
+  ];
+  for (const task of tasks) {
+    const index = untitled(task);
+    assert.equal(topicSearch(index)(q), undefined, task);
+    assert.equal((await run(q, index)).topics[0].pdf_page, null, task);
+  }
+  for (const attribute of [
+    "水的密度与有待处理的污水浓度有关。", "水的密度与需要处理的污水浓度有关。",
+    "水的透明度和有待治理的河道水质相关。",
+    "水的密度与需要复习的公式有关。", "水的密度与需要思考的问题有关。",
+  ]) {
+    const index = untitled(...tasks, attribute);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 8 + tasks.length, attribute);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8 + tasks.length, attribute);
+  }
+});
+
+test("属性关系允许定语中的动宾结构、多个动作和不同关系词", async () => {
+  const q = "水具有哪些特点？";
+  const tasks = [
+    "水的性质由同学们研究讨论后汇报。", "水的性质应与老师研究讨论。",
+    "水的性质有待尽快深入研究。", "水的性质与讨论任务安排已确定。",
+  ];
+  for (const task of tasks) assert.equal(topicSearch(untitled(task))(q), undefined);
+  for (const s of [
+    "与有待处理污水的浓度有关", "跟有待处理的污水浓度有关",
+    "由有待处理的污水浓度决定", "随有待处理的污水浓度变化",
+    "受有待处理的污水浓度影响", "取决于有待处理的污水浓度",
+    "依赖有待处理的污水浓度", "依赖于有待处理的污水浓度",
+    "与有待治理河道的水质相关", "与有待研究课题的结论有关",
+    "与需要研究讨论的课题有关", "与有待研究讨论的课题有关",
+    "与需要进一步研究的课题相关",
+  ]) {
+    const text = "水的密度" + s + "。";
+    const index = untitled(...tasks, text);
+    assert.equal(topicSearch(index)(q)?.row.pageNumber, 8 + tasks.length, text);
+    assert.equal((await run(q, index)).topics[0].pdf_page, 8 + tasks.length, text);
+  }
+});
+
+test("真实电阻读数之后的表示和表明仍属于正文，可跨页续读", async () => {
+  for (const value of ["4.7兆欧", "6.2千欧姆"]) {
+    for (const tail of ["，读数稳定。", "表示当前读数。", "表明电阻已变化。"]) {
+      const index = untitled("仪表测量结果为", value + tail);
+      assert.equal(startsWithQuantity(value + tail), true);
+      const { topics } = await run(value + "\n测量结果为" + value, index);
+      assert.equal(topics[0].topic_name, value);
+      assert.equal(topics[1].adjacent_pdf_page, 9);
+    }
+  }
+});
+
+test("单字单位在读数边界保留小数，普通词和仪器标题仍不拼接", async () => {
+  for (const value of ["0.45安", "4.7欧", "1.3焦", "3.6帕"]) {
+    for (const tail of ["", "，读数稳定。", "表示当前读数。", "表明仪器正常。"]) {
+      assert.ok(startsWithQuantity(value + tail), value + tail);
+      const index = untitled("仪表测量结果", value + tail);
+      const { topics } = await run(value + "\n仪表测量结果" + value, index);
+      assert.equal(topics[0].topic_name, value);
+      assert.equal(topics[1].adjacent_pdf_page, 9, value + tail);
+    }
+  }
+  for (const title of ["3.1 安装", "4.2 焦点", "3.6 欧拉公式", "4.7 帕金森定律"])
+    assert.equal(startsWithQuantity(title), false, title);
+});
+
+test("随堂练习后有空格的叙述句仍可检索，题型标题能截断", async () => {
+  for (const text of [
+    "随堂练习 是巩固知识的重要环节。", "随堂练习 应结合课程目标。",
+    "随堂练习 能加强理解。", "随堂练习 在课堂中很重要。",
+  ]) {
+    const index = untitled(text);
+    assert.equal(isPracticeHeading(text), false, text);
+    assert.equal(pageRoles(index).get(8), "正文");
+    assert.equal(mainText(index.rows[0]), text);
+  }
+  const index = untitled("随堂练习 是巩固知识的重要环节。\n随堂练习 判断题\n计算纵波频率。");
+  const { topics } = await run("巩固知识\n纵波频率", index);
+  assert.deepEqual(topics.map((t) => t.pdf_page), [8, null]);
+});
+
+test("物理学词组与独立计量单位按边界区分，兼容有无空格和单位缩写", () => {
+  for (const title of numberedTitles) {
+    assert.equal(startsWithQuantity(title), false, title);
+    assert.equal(startsWithQuantity(title.replace(" ", "")), false, title);
+  }
+  for (const value of [
+    ...quantities, "2.5 千焦耳", "2.5千帕斯卡", "2.5兆欧姆", "2.5焦耳的热量",
+    "2.5欧姆电阻", "2.5安培电流", "2.5牛顿的拉力",
+  ]) {
+    assert.equal(startsWithQuantity(value), true, value);
+  }
+});
+
+test("提纲只去掉物理学小节编号，保留组合单位前的数值", async () => {
+  const input = [...numberedTitles, ...quantities];
+  const { topics } = await run(input.join("\n"), book("本章讨论能量与电路。"));
+  assert.deepEqual(topics.map((t) => t.topic_name), [
+    ...numberedTitles.map((s) => s.split(" ")[1]), ...quantities,
+  ]);
+});
+
+test("人名定律按小节正文定位，标题不跨页拼接，组合单位允许续读", () => {
+  for (const title of numberedTitles) {
+    const term = title.split(" ")[1];
+    const search = topicSearch(untitled(
+      "这一页末尾提到参考资料",
+      title + "\n本节将介绍" + term + "的主要内容。",
+    ));
+    assert.equal(search(term)?.sectionStart, true, term);
+    assert.equal(search("参考资料" + title), undefined, title);
+  }
+  for (const value of quantities) {
+    const search = topicSearch(untitled("测量结果为", value + "，读数稳定。"));
+    assert.equal(search("测量结果为" + value)?.nextPage, 9, value);
+  }
+});
+
+test("带中文序号的随堂练习整页排除，混排仅截断栏目且不跨页取证", () => {
+  for (const label of [
+    "随堂练习一、选择题", "随堂练习（一）", "随堂练习 一、选择题",
+    "随堂练习（十二）", "随堂练习 (2)", "随堂练习 选择题",
+  ]) {
+    const full = untitled(label + "\n试求临界转速。");
+    assert.equal(pageRoles(full).get(8), "习题", label);
+    assert.equal(mainText(full.rows[0]), "", label);
+    const mixed = untitled("仪器需要温度补偿\n" + label + "\n试求临界转速。", "系数可查表。");
+    assert.equal(pageRoles(mixed).get(8), "正文", label);
+    assert.equal(mainText(mixed.rows[0]), "仪器需要温度补偿", label);
+    const search = topicSearch(mixed);
+    assert.equal(search("温度补偿")?.row.pageNumber, 8, label);
+    assert.equal(search("临界转速"), undefined, label);
+    assert.equal(search("温度补偿系数"), undefined, label);
+  }
+  for (const text of [
+    "随堂练习的设计应与课程目标一致。", "随堂练习一般安排在课中。",
+    "随堂练习 的设计应与课程目标一致。",
+  ]) {
+    const index = untitled(text);
+    assert.equal(pageRoles(index).get(8), "正文");
+    assert.equal(mainText(index.rows[0]), text);
+  }
 });
