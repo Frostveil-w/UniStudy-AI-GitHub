@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
@@ -18,6 +18,12 @@ import {
   organize,
 } from "../lib/note-builder";
 import { modes } from "../lib/note-modes";
+
+test("Windows 启动脚本在源码包中保留 CRLF，避免 cmd 截断命令", () => {
+  const script = readFileSync("启动应用.cmd", "utf8");
+  assert.match(script, /^@echo off\r\n/);
+  assert.doesNotMatch(script, /(?<!\r)\n|\r(?!\n)/);
+});
 
 test("安装中断、缺少 PDF Worker、锁文件变化时均不能直接启动", (t) => {
   const root = mkdtempSync(join(tmpdir(), "启动 测试-"));

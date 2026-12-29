@@ -1,0 +1,2 @@
+# GitHub 源码包直接使用仓库中的字节，保留 cmd.exe 所需的 CRLF。
+*.cmd -text whitespace=cr-at-eol
