@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { request } from "./Common";
 import Markdown from "./Markdown";
+import { alignSelectionText } from "@/lib/selection-text";
 import {
   clipSelection,
   fitPreview,
@@ -139,6 +140,7 @@ export default function SelectionAssistant({
   useEffect(() => {
     const area = view.current!;
     if (box) return;
+    const restoreText = alignSelectionText(area);
     function read() {
       const sel = window.getSelection();
       if (!sel || sel.isCollapsed || !sel.rangeCount) return;
@@ -161,7 +163,10 @@ export default function SelectionAssistant({
     }
     // 兼容鼠标、键盘和触屏调整选区，预览不会自动调用模型。
     document.addEventListener("selectionchange", read);
-    return () => document.removeEventListener("selectionchange", read);
+    return () => {
+      document.removeEventListener("selectionchange", read);
+      restoreText();
+    };
   }, [box, view, replace]);
 
   // 指针捕获保证移出画布仍能结束拖动，完成一次截图后恢复手机滚动。

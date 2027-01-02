@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { createCanvas } from "@napi-rs/canvas";
+import { distortedRow, inkBox } from "../lib/selection-text";
 import { POST } from "../app/api/explain-selection/route";
 import { keep, forget, selectionContext, type Index } from "../lib/retrieval";
 import {
@@ -209,4 +210,45 @@ test("高分屏画布反向框选、越界裁剪与手机图片留白映射", ()
     width: 600,
     height: 1200,
   });
+});
+
+test("划词仅矫正异常旋转的扁平 OCR 行，保留正常页与竖排", () => {
+  const box = { left: 8, top: 90, width: 720, height: 20 };
+  for (const angle of [90, 270]) {
+    assert.equal(distortedRow(angle, "光的折射", 0.0009, box), true);
+    assert.equal(distortedRow(angle, "光的折射", 1, box), false);
+    assert.equal(distortedRow(angle, "光的折射", 0.001, { ...box, width: 12 }), false);
+    assert.equal(distortedRow(angle, "  ", 0.001, box), false);
+  }
+  assert.equal(distortedRow(0, "光的折射", 0.001, box), false);
+});
+
+test("扫描页边黑点与相邻行不应拉长高亮，缩放前后保持一致", () => {
+  for (const zoom of [1, 2]) {
+    const ctx = createCanvas(830 * zoom, 100 * zoom).getContext("2d");
+    ctx.scale(zoom, zoom);
+    ctx.fillStyle = "white";
+    ctx.fillRect(0, 0, 830, 100);
+    ctx.fillStyle = "black";
+    for (const y of [0, 40, 80]) {
+      for (let x = 64; x < 744; x += 22) ctx.fillRect(x, y, 17, 20);
+    }
+    ctx.fillRect(7, 44, 2, 4);
+    ctx.fillRect(15, 55, 1, 4);
+    const image = ctx.getImageData(0, 0, 830 * zoom, 100 * zoom);
+    const row = { left: 8 * zoom, top: 34 * zoom, width: 723 * zoom, height: 20 * zoom };
+    const expected = {
+      left: 64 * zoom, top: 40 * zoom, width: 677 * zoom, height: 20 * zoom,
+    };
+    assert.deepEqual(inkBox(image, row), expected);
+    // 单点面积足以通过密度筛选，但与正文隔开数个字宽。
+    ctx.fillRect(2, 44, 3, 7);
+    ctx.fillRect(784, 50, 4, 8);
+    assert.deepEqual(inkBox(ctx.getImageData(0, 0, 830 * zoom, 100 * zoom), row), expected);
+    // 断开的标点、公式空隙不能使高亮丢失首段或末段。
+    ctx.fillStyle = "white";
+    ctx.fillRect(202, 40, 40, 20);
+    ctx.fillRect(596, 40, 36, 20);
+    assert.deepEqual(inkBox(ctx.getImageData(0, 0, 830 * zoom, 100 * zoom), row), expected);
+  }
 });
